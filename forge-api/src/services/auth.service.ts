@@ -1,0 +1,91 @@
+import { OAuth2Client } from "google-auth-library";
+import { eq } from "drizzle-orm";
+import { db } from "../db/client";
+import { users, habits } from "../db/schema";
+import type { User } from "../db/schema";
+import { env } from "../config/env";
+import { AppError } from "../middleware/errorHandler";
+
+const oauthClient = new OAuth2Client(env.GOOGLE_WEB_CLIENT_ID);
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+interface GoogleProfile {
+  sub: string;
+  email: string;
+  name: string | null;
+  avatarUrl: string | null;
+}
+
+// ─── Verify Google ID token ───────────────────────────────────────────────────
+
+export async function verifyGoogleToken(idToken: string): Promise<GoogleProfile> {
+  const ticket = await oauthClient.verifyIdToken({
+    idToken,
+    audience: env.GOOGLE_WEB_CLIENT_ID,
+  });
+
+  const payload = ticket.getPayload();
+
+  if (!payload) {
+    throw new AppError(401, "AUTH_FAILED", "No payload in Google token");
+  }
+
+  if (!payload["email"] || !payload["email_verified"]) {
+    throw new AppError(401, "AUTH_FAILED", "Google account email is not verified");
+  }
+
+  return {
+    sub:       payload["sub"],
+    email:     payload["email"],
+    name:      payload["name"] ?? null,
+    avatarUrl: payload["picture"] ?? null,
+  };
+}
+
+// ─── Upsert user + create default habit for new users ────────────────────────
+
+export async function upsertUser(profile: GoogleProfile): Promise<User> {
+  // Upsert: insert or update on google_sub conflict
+  const result = await db
+    .insert(users)
+    .values({
+      googleSub: profile.sub,
+      email:     profile.email,
+      name:      profile.name,
+      avatarUrl: profile.avatarUrl,
+    })
+    .onConflictDoUpdate({
+      target: users.googleSub,
+      set: {
+        email:     profile.email,
+        name:      profile.name,
+        avatarUrl: profile.avatarUrl,
+      },
+    })
+    .returning();
+
+  const user = result[0];
+  if (!user) {
+    throw new AppError(500, "DB_ERROR", "Failed to upsert user");
+  }
+
+  // Create default gym habit only if the user has no habits yet
+  const existing = await db
+    .select({ id: habits.id })
+    .from(habits)
+    .where(eq(habits.userId, user.id));
+
+  if (existing.length === 0) {
+    await db.insert(habits).values({
+      userId:      user.id,
+      slug:        "gym",
+      name:        "Gym",
+      offWeekdays: [0],
+      radiusM:     150,
+    });
+  }
+
+  return user;
+}
+
