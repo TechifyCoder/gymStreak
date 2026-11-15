@@ -163,10 +163,94 @@ Returns:
 
 ---
 
-## Known limitations (Phase 1)
+## Ops notes (Phase 4)
 
-- No check-in endpoint yet (Phase 2).
-- No streak calculation yet (Phase 2).
-- Google token audience is validated against `GOOGLE_WEB_CLIENT_ID` only; the Android client ID will be added in Phase 2.
-- Rate limits are in-memory and reset on restart — fine for a single instance.
+### Cold start — Render free tier
+
+Render free instances sleep after **15 minutes** of inactivity. The first request wakes the dyno and takes **20–30 s**. The mobile app has a 30 s timeout and shows "Server may be starting up — try again." This is acceptable for personal use.
+
+**To eliminate cold starts:** upgrade to Render Starter (\$7/mo), or point an uptime monitor (e.g. [UptimeRobot](https://uptimerobot.com) — free) at `GET /health` every 10 minutes.
+
+### JWT_SECRET rotation
+
+Change `JWT_SECRET` in Render → Environment. All existing sessions are **immediately invalidated** — every user must sign in again. Rotate every 90 days or if the secret leaks.
+
+```bash
+# Generate a new secret
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+```
+
+### Neon backup
+
+```bash
+# Snapshot via pg_dump (save off-server)
+pg_dump "$DATABASE_URL" -Fc -f forge-$(date +%Y%m%d).dump
+
+# Restore if needed
+pg_restore -d "$DATABASE_URL" forge-20260101.dump
+```
+
+Or use Neon Console → **Branches** → "Create branch" for a free, instant point-in-time snapshot.
+
+### Upgrading the APK
+
+```bash
+# Reinstall over existing installation (keeps data)
+adb install -r path/to/forge-preview.apk
+
+# Bump versionCode in app.json before each new build
+# "versionCode": 2   ← increment each release
+```
+
+---
+
+## API reference — full (Phase 4)
+
+### `GET /api/v1/habits/gym/summary`
+Auth required. Returns streak, week strip, and milestone info.
+```json
+{
+  "currentStreak": 7,
+  "bestStreak": 14,
+  "totalCheckins": 42,
+  "checkedInToday": false,
+  "todayIsRestDay": false,
+  "nextMilestone": { "target": 14, "daysToGo": 7 },
+  "justReachedMilestone": null,
+  "hasLocation": true,
+  "week": [
+    { "date": "2026-11-09", "weekdayLabel": "M", "status": "done" },
+    { "date": "2026-11-15", "weekdayLabel": "Su", "status": "rest" }
+  ]
+}
+```
+
+### `POST /api/v1/checkins`
+Body: `{ "lat": 22.7, "lng": 75.8, "accuracyM": 12 }`
+
+Success `201`:
+```json
+{
+  "checkin": { "id": "...", "checkinDate": "2026-11-15", "distanceM": 34, "accuracyM": 12, "valid": true },
+  "distanceM": 34,
+  "currentStreak": 7,
+  "justReachedMilestone": 7
+}
+```
+
+Error codes: `GYM_LOCATION_NOT_SET` · `REST_DAY` · `ALREADY_CHECKED_IN` · `LOW_GPS_ACCURACY` · `TOO_FAR_FROM_GYM`
+
+---
+
+## Known limitations (all phases)
+
+| Limitation | Detail |
+|-----------|--------|
+| Photos not backed up | Proof photos live only in app's `documentDirectory`. Uninstalling the app loses all photos. Check-in records remain in DB. |
+| No offline mode | Check-ins require a live internet connection. |
+| Single habit in app UI | DB schema supports multiple habits; the mobile app only shows "gym". Adding more habits requires new screens. |
+| No streak recovery | Missed days permanently break the streak. No retroactive check-ins. |
+| Render cold start | ~30 s delay after 15 min inactivity on free tier. |
+| Android only | No iOS build configured. No Apple developer account required for personal APK sideloading. |
+| In-memory rate limit | Rate limiter resets on server restart — fine for a single-user personal app. |
 

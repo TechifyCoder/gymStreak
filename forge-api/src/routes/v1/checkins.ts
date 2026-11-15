@@ -8,6 +8,7 @@ import { requireAuth } from "../../middleware/auth";
 import { AppError } from "../../middleware/errorHandler";
 import { todayInKolkata, weekdayOf } from "../../lib/date";
 import { haversineMetres } from "../../lib/haversine";
+import { computeStreak } from "../../lib/streak";
 import { logger } from "../../lib/logger";
 
 const router = Router();
@@ -127,6 +128,20 @@ router.post(
           throw new AppError(500, "DB_ERROR", "Failed to save check-in");
         }
 
+        // Compute streak including today's new check-in for milestone detection
+        const allRows = await db
+          .select({ checkinDate: checkins.checkinDate })
+          .from(checkins)
+          .where(
+            and(
+              eq(checkins.userId, user.id),
+              eq(checkins.habitId, habit.id),
+              eq(checkins.valid, true),
+            ),
+          );
+        const allDates = allRows.map((r) => r.checkinDate);
+        const streak = computeStreak(allDates, today, habit.offWeekdays as number[]);
+
         res.status(201).json({
           checkin: {
             id:          checkin.id,
@@ -135,7 +150,9 @@ router.post(
             accuracyM:   checkin.accuracyM,
             valid:       checkin.valid,
           },
-          distanceM: Math.round(distanceM),
+          distanceM:            Math.round(distanceM),
+          currentStreak:        streak.currentStreak,
+          justReachedMilestone: streak.justReachedMilestone,
         });
       } catch (dbErr) {
         // Postgres unique-violation

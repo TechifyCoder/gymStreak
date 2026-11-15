@@ -21,6 +21,31 @@ export interface CheckinResult {
   valid:       boolean;
 }
 
+export interface CheckinResponse {
+  checkin:              CheckinResult;
+  distanceM:            number;
+  currentStreak:        number;
+  justReachedMilestone: number | null;
+}
+
+export interface WeekDay {
+  date:         string;
+  weekdayLabel: string;
+  status:       "done" | "missed" | "rest" | "today" | "upcoming";
+}
+
+export interface GymSummary {
+  currentStreak:        number;
+  bestStreak:           number;
+  totalCheckins:        number;
+  checkedInToday:       boolean;
+  todayIsRestDay:       boolean;
+  nextMilestone:        { target: number; daysToGo: number } | null;
+  justReachedMilestone: number | null;
+  hasLocation:          boolean;
+  week:                 WeekDay[];
+}
+
 export interface ApiErrorBody {
   error: {
     code:       string;

@@ -22,11 +22,14 @@ export const colors = {
 // ─── Font families (must match useFonts key names exactly) ───────────────────
 
 export const fonts = {
-  heading:       "Sora_700Bold",
-  headingSemi:   "Sora_600SemiBold",
-  body:          "Inter_400Regular",
-  bodyMedium:    "Inter_500Medium",
-  bodySemiBold:  "Inter_600SemiBold",
+  heading:        "Sora_700Bold",
+  headingSemi:    "Sora_600SemiBold",
+  soraBold:       "Sora_700Bold",       // alias for milestone / big numbers
+  soraExtraBold:  "Sora_700Bold",       // alias — use heading weight
+  body:           "Inter_400Regular",
+  bodyMedium:     "Inter_500Medium",
+  bodySemiBold:   "Inter_600SemiBold",
+  interMedium:    "Inter_500Medium",    // alias for readability
 } as const;
 
 // ─── Font sizes ───────────────────────────────────────────────────────────────

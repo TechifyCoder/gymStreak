@@ -165,7 +165,12 @@ export default function CheckinScreen() {
 
     // POST to API
     try {
-      const result = await api.post<{ checkin: CheckinResult; distanceM: number }>(
+      const result = await api.post<{
+        checkin:              CheckinResult;
+        distanceM:            number;
+        currentStreak:        number;
+        justReachedMilestone: number | null;
+      }>(
         "/api/v1/checkins",
         {
           lat:       coords.latitude,
@@ -190,7 +195,17 @@ export default function CheckinScreen() {
       try { await FileSystem.deleteAsync(photoUri, { idempotent: true }); } catch {}
 
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setPhase("success");
+
+      // Navigate: milestone celebration if applicable, otherwise home
+      const milestone = result.justReachedMilestone;
+      if (milestone) {
+        router.replace({
+          pathname: "/(app)/milestone",
+          params:   { n: String(milestone) },
+        });
+      } else {
+        setPhase("success");
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         // Try to parse extra fields from the error response

@@ -14,10 +14,20 @@
     },
     "android": {
       "package": "com.satish.forge",
+      "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0A0A0B"
       }
+    },
+    "androidStatusBar": {
+      "backgroundColor": "#0A0A0B",
+      "barStyle": "light-content",
+      "translucent": false
+    },
+    "androidNavigationBar": {
+      "backgroundColor": "#0A0A0B",
+      "barStyle": "light-content"
     },
     "plugins": [
       "expo-router",
@@ -35,6 +45,13 @@
         {
           "locationAlwaysAndWhenInUsePermission": "Forge uses your location to verify that you are at your gym when you check in.",
           "locationWhenInUsePermission": "Forge uses your location to verify that you are at your gym when you check in."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#FF7A1A"
         }
       ],
       [

@@ -19,6 +19,20 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://forge-api-1qav.onrender.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "320470604725-u89s7h7cddqtnr1gd65sfmdo7mv1bpqv.apps.googleusercontent.com"
+      }
+    },
+    "production": {
+      "distribution": "store",
+      "android": {
+        "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://forge-api-1qav.onrender.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "320470604725-u89s7h7cddqtnr1gd65sfmdo7mv1bpqv.apps.googleusercontent.com"
       }
     }
   }
