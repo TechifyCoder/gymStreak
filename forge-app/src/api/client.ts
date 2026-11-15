@@ -37,14 +37,19 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
+  const url = `${BASE}${path}`;
+  console.warn(`[api] → ${init.method ?? "GET"} ${url}`);
+
   try {
-    const res = await fetch(`${BASE}${path}`, {
+    const res = await fetch(url, {
       ...init,
       headers,
       signal: controller.signal,
     });
 
     clearTimeout(timer);
+
+    console.warn(`[api] ← ${res.status} ${init.method ?? "GET"} ${url}`);
 
     if (res.status === 401) {
       _onUnauthorized?.();
@@ -55,6 +60,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
     if (!res.ok) {
       const err = json as { error?: { code?: string; message?: string } };
+      console.warn("[api] error body:", JSON.stringify(err));
       throw new ApiError(
         err.error?.code    ?? "UNKNOWN",
         err.error?.message ?? "Something went wrong",
@@ -67,8 +73,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     clearTimeout(timer);
     if (err instanceof ApiError) throw err;
     if ((err as Error).name === "AbortError") {
+      console.warn("[api] request timed out:", url);
       throw new ApiError("TIMEOUT", "Request timed out. The server may be starting up.", 0);
     }
+    console.warn("[api] network error:", String(err));
     throw new ApiError("NETWORK_ERROR", "No internet connection.", 0);
   }
 }
@@ -76,8 +84,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 // ─── Typed client ─────────────────────────────────────────────────────────────
 
 export const api = {
-  get:  <T>(path: string)                       => request<T>(path, { method: "GET" }),
-  post: <T>(path: string, body: unknown)        => request<T>(path, { method: "POST", body: JSON.stringify(body) }),
-  patch:<T>(path: string, body: unknown)        => request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
+  get:  <T>(path: string)                => request<T>(path, { method: "GET" }),
+  post: <T>(path: string, body: unknown) => request<T>(path, { method: "POST",  body: JSON.stringify(body) }),
+  put:  <T>(path: string, body: unknown) => request<T>(path, { method: "PUT",   body: JSON.stringify(body) }),
+  patch:<T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
 };
 

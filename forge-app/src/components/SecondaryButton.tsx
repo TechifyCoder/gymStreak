@@ -1,5 +1,5 @@
 import React from "react";
-import { ActivityIndicator, Pressable, StyleSheet } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, ViewStyle } from "react-native";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -15,6 +15,7 @@ interface SecondaryButtonProps {
   loading?:  boolean;
   disabled?: boolean;
   fullWidth?: boolean;
+  style?:    ViewStyle;
 }
 
 export function SecondaryButton({
@@ -23,6 +24,7 @@ export function SecondaryButton({
   loading   = false,
   disabled  = false,
   fullWidth = true,
+  style,
 }: SecondaryButtonProps) {
   const scale = useSharedValue(1);
 
@@ -41,7 +43,7 @@ export function SecondaryButton({
   };
 
   return (
-    <Animated.View style={[animStyle, fullWidth && styles.fullWidth]}>
+    <Animated.View style={[animStyle, fullWidth && styles.fullWidth, style]}>
       <Pressable
         onPress={handlePress}
         onPressIn={handlePressIn}

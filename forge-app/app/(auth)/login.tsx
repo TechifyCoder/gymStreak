@@ -61,17 +61,35 @@ export default function LoginScreen() {
 
     try {
       setPhase("google");
+
+      // Step 1 — Play Services check
+      console.warn("[login] step 1: checking Play Services…");
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      console.warn("[login] step 1: Play Services OK");
+
+      // Step 2 — Google account picker
+      console.warn("[login] step 2: opening GoogleSignin.signIn()…");
       const response = await GoogleSignin.signIn();
+      console.warn(
+        "[login] step 2: response.type =", response.type,
+        "| has data:", response.data != null,
+        "| has idToken:", response.data != null && response.data.idToken != null,
+      );
 
       if (!isSuccessResponse(response)) {
-        // User cancelled — silently return
+        // User dismissed the picker — not an error
+        console.warn("[login] step 2: sign-in cancelled by user");
         setPhase("idle");
         return;
       }
 
       const idToken = response.data.idToken;
-      if (!idToken) throw new Error("Google did not return an ID token.");
+      if (!idToken) {
+        // webClientId not configured → Google returns null idToken
+        console.warn("[login] step 2: idToken is null — check webClientId in GoogleSignin.configure()");
+        throw new Error("Google did not return an ID token. Check webClientId configuration.");
+      }
+      console.warn("[login] step 2: idToken received (not logged for security)");
 
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
@@ -81,11 +99,18 @@ export default function LoginScreen() {
       try {
         await auth.signIn(idToken);
       } catch (err) {
+        const code = err instanceof ApiError ? err.code : "?";
+        const msg  = err instanceof Error   ? err.message : String(err);
+        console.warn("[login] step 3: auth.signIn() threw — code:", code, "| message:", msg, "| raw:", String(err));
+
         if (err instanceof ApiError && err.code === "TIMEOUT") {
           // Render cold-start: wait 8 s then retry once
+          console.warn("[login] step 3: TIMEOUT — waiting 8 s before retry…");
           setPhase("sleeping");
           await sleep(8_000);
+          console.warn("[login] step 3: retrying auth.signIn()…");
           await auth.signIn(idToken);
+          console.warn("[login] step 3: retry succeeded");
         } else {
           throw err;
         }
@@ -94,25 +119,38 @@ export default function LoginScreen() {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       router.replace("/(app)/");
     } catch (err) {
+      // Always log the full error — this is what was being swallowed
+      const errCode = isErrorWithCode(err) ? String(err.code) : (err instanceof ApiError ? err.code : "none");
+      const errMsg  = err instanceof Error ? err.message : String(err);
+      console.warn("[login] CATCH — code:", errCode, "| message:", errMsg, "| raw:", String(err));
+
       if (isErrorWithCode(err)) {
         if (
           err.code === statusCodes.SIGN_IN_CANCELLED ||
           err.code === statusCodes.IN_PROGRESS
         ) {
+          console.warn("[login] cancelled or in-progress — returning to idle");
           setPhase("idle");
           return;
         }
         if (err.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
-          setErrorMsg("Google Play Services is not available on this device.");
+          setErrorMsg(`Google Play Services is not available (code: ${String(err.code)})`);
           setPhase("error");
           return;
         }
+        // Any other Google error code — surface it
+        setErrorMsg(`Sign-in failed (code: ${String(err.code)})`);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        setPhase("error");
+        return;
       }
-      setErrorMsg(
+
+      // ApiError or generic Error
+      const displayMsg =
         err instanceof ApiError
-          ? err.message
-          : "Sign-in failed. Please try again.",
-      );
+          ? `${err.message} (code: ${err.code})`
+          : `Sign-in failed. Please try again. (${errMsg})`;
+      setErrorMsg(displayMsg);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       setPhase("error");
     }

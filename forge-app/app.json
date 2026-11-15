@@ -25,6 +25,19 @@
       "expo-dev-client",
       "@react-native-google-signin/google-signin",
       [
+        "expo-camera",
+        {
+          "cameraPermission": "Forge uses your camera to take a proof photo when you check in. Photos stay on your phone and are never uploaded."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Forge uses your location to verify that you are at your gym when you check in.",
+          "locationWhenInUsePermission": "Forge uses your location to verify that you are at your gym when you check in."
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {

@@ -8,6 +8,8 @@ import { errorHandler } from "./middleware/errorHandler";
 import healthRouter from "./routes/health";
 import authRouter from "./routes/v1/auth";
 import meRouter from "./routes/v1/me";
+import habitsRouter from "./routes/v1/habits";
+import checkinsRouter from "./routes/v1/checkins";
 
 const app = express();
 
@@ -73,6 +75,12 @@ app.use("/api/v1/auth", authLimiter, authRouter);
 
 // User profile
 app.use("/api/v1/me", meRouter);
+
+// Habits (gym location)
+app.use("/api/v1/habits", habitsRouter);
+
+// Check-ins
+app.use("/api/v1/checkins", checkinsRouter);
 
 // ─── 404 catch-all ───────────────────────────────────────────────────────────
 app.use((_req, res) => {

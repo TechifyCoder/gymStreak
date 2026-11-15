@@ -54,11 +54,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           getUser<AuthUser>(),
         ]);
         if (token && user) {
+          console.warn("[auth] restored session for:", user.email);
           setState({ user, isLoading: false });
         } else {
+          console.warn("[auth] no persisted session found");
           setState({ user: null, isLoading: false });
         }
-      } catch {
+      } catch (err) {
+        console.warn("[auth] session restore error:", String(err));
         setState({ user: null, isLoading: false });
       }
     })();
@@ -68,8 +71,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signOut = useCallback(async () => {
     try {
       await GoogleSignin.signOut();
-    } catch {
-      // ignore Google errors — still clear local session
+    } catch (err) {
+      console.warn("[auth] GoogleSignin.signOut error (ignored):", String(err));
     }
     await clearAll();
     setState({ user: null, isLoading: false });
@@ -82,10 +85,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // ── signIn ──────────────────────────────────────────────────────────────────
   const signIn = useCallback(async (idToken: string) => {
+    console.warn("[auth] calling /api/v1/auth/google…");
     const result = await api.post<{ token: string; user: AuthUser }>(
       "/api/v1/auth/google",
       { idToken },
     );
+    console.warn("[auth] /api/v1/auth/google OK — user:", result.user.email);
     await saveToken(result.token);
     await saveUser(result.user);
     setState({ user: result.user, isLoading: false });

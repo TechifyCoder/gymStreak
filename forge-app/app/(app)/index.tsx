@@ -1,7 +1,7 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { router } from "expo-router";
-import { CheckCircle } from "lucide-react-native";
+import { MapPin } from "lucide-react-native";
 import * as Haptics from "expo-haptics";
 
 import { theme } from "../../src/theme";
@@ -10,16 +10,47 @@ import { Screen } from "../../src/components/Screen";
 import { AppText } from "../../src/components/AppText";
 import { Card } from "../../src/components/Card";
 import { Avatar } from "../../src/components/Avatar";
+import { PrimaryButton } from "../../src/components/PrimaryButton";
 import { SecondaryButton } from "../../src/components/SecondaryButton";
+import { api, ApiError } from "../../src/api/client";
 import { firstName, timeGreeting } from "../../src/lib/utils";
+import type { GymHabit } from "../../src/types/api";
 
 export default function HomeScreen() {
   const { user, signOut } = useAuth();
+  const [gymHabit,     setGymHabit]     = useState<GymHabit | null>(null);
+  const [habitLoading, setHabitLoading] = useState(true);
+
+  // Load gym habit on mount so we know if location is set
+  useEffect(() => {
+    void (async () => {
+      try {
+        const h = await api.get<GymHabit>("/api/v1/habits/gym");
+        setGymHabit(h);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          setGymHabit(null);
+        }
+      } finally {
+        setHabitLoading(false);
+      }
+    })();
+  }, []);
 
   const handleSignOut = async () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     await signOut();
     router.replace("/(auth)/login");
+  };
+
+  const handleCheckin = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    router.push("/(app)/checkin");
+  };
+
+  const handleSetLocation = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    router.push("/(app)/set-gym-location");
   };
 
   return (
@@ -37,36 +68,53 @@ export default function HomeScreen() {
         <Avatar uri={user?.avatarUrl} name={user?.name} size={44} />
       </View>
 
-      {/* ── Setup complete card ─────────────────────────────────────────── */}
-      <View style={styles.cardWrapper}>
-        <Card>
-          <View style={styles.cardRow}>
-            <View style={styles.checkCircle}>
-              <CheckCircle
-                size={22}
-                color={theme.colors.success}
-                strokeWidth={1.75}
-              />
+      {/* ── Gym location notice (if not set) ─────────────────────────── */}
+      {!habitLoading && gymHabit && !gymHabit.hasLocation && (
+        <Card style={styles.locationCard}>
+          <View style={styles.locationRow}>
+            <View style={styles.locationIcon}>
+              <MapPin size={20} color={theme.colors.accent} strokeWidth={1.75} />
             </View>
-            <View style={styles.cardText}>
-              <AppText variant="bodySemiBold">Phase 1 · Backend live</AppText>
-              <AppText variant="caption" style={styles.cardSub}>
-                Auth, schema and API are ready.{"\n"}
-                Check-in screen arrives in Phase 3.
+            <View style={{ flex: 1, gap: 4 }}>
+              <AppText variant="bodySemiBold">Set your gym location</AppText>
+              <AppText variant="caption" color={theme.colors.textMuted}>
+                Stand inside your gym and save your location to unlock check-ins.
               </AppText>
             </View>
           </View>
+          <SecondaryButton onPress={handleSetLocation} style={styles.locationBtn}>
+            Set Location
+          </SecondaryButton>
         </Card>
-      </View>
+      )}
 
-      {/* ── Spacer ──────────────────────────────────────────────────────── */}
+      {/* ── Spacer ───────────────────────────────────────────────────── */}
       <View style={{ flex: 1 }} />
 
-      {/* ── Log out ─────────────────────────────────────────────────────── */}
+      {/* ── Phase 3 placeholder streak block ─────────────────────────── */}
+      <View style={styles.streakPlaceholder}>
+        <AppText variant="heading" style={styles.streakNumber}>—</AppText>
+        <AppText variant="body" color={theme.colors.textMuted}>
+          streak · full UI in Phase 4
+        </AppText>
+      </View>
+
+      <View style={{ flex: 1 }} />
+
+      {/* ── Action buttons ─────────────────────────────────────────── */}
       <View style={styles.footer}>
+        <PrimaryButton onPress={handleCheckin} loading={habitLoading}>
+          Check In Today
+        </PrimaryButton>
+
+        <SecondaryButton onPress={handleSetLocation}>
+          {gymHabit?.hasLocation ? "Update Gym Location" : "Set Gym Location"}
+        </SecondaryButton>
+
         <SecondaryButton onPress={() => void handleSignOut()}>
           Log out
         </SecondaryButton>
+
         <AppText variant="caption" style={styles.footerNote}>
           Signed in as {user?.email}
         </AppText>
@@ -81,41 +129,46 @@ const styles = StyleSheet.create({
     alignItems:     "center",
     justifyContent: "space-between",
     paddingTop:     8,
-    marginBottom:   32,
+    marginBottom:   24,
   },
   nameText: {
     marginTop: 2,
   },
-  cardWrapper: {
+  locationCard: {
     gap: 12,
   },
-  cardRow: {
+  locationRow: {
     flexDirection: "row",
     alignItems:    "flex-start",
-    gap:           14,
+    gap:           12,
   },
-  checkCircle: {
-    width:           40,
-    height:          40,
-    borderRadius:    20,
-    backgroundColor: "rgba(61, 220, 151, 0.12)",
+  locationIcon: {
+    width:           36,
+    height:          36,
+    borderRadius:    12,
+    backgroundColor: theme.colors.accentSoft,
     alignItems:      "center",
     justifyContent:  "center",
     flexShrink:      0,
   },
-  cardText: {
-    flex: 1,
-    gap:  4,
+  locationBtn: {
+    marginTop: 4,
   },
-  cardSub: {
-    lineHeight: 18,
+  streakPlaceholder: {
+    alignItems: "center",
+    gap:        8,
+  },
+  streakNumber: {
+    fontSize:    88,
+    color:       theme.colors.textFaint,
+    lineHeight:  96,
   },
   footer: {
-    gap:          12,
+    gap:          10,
     paddingBottom: 8,
   },
   footerNote: {
     textAlign: "center",
+    color:     theme.colors.textFaint,
   },
 });
-
