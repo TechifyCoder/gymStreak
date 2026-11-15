@@ -3,6 +3,7 @@ import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import { env } from "./config/env";
+import { logger } from "./lib/logger";
 import { errorHandler } from "./middleware/errorHandler";
 import healthRouter from "./routes/health";
 import authRouter from "./routes/v1/auth";
@@ -38,6 +39,22 @@ app.use(
 
 // ─── Body parsing (100 kb hard cap) ──────────────────────────────────────────
 app.use(express.json({ limit: "100kb" }));
+
+// ─── Request logging (method, path, status, latency) ─────────────────────────
+app.use((req, res, next) => {
+  const start = Date.now();
+  res.on("finish", () => {
+    const ms  = Date.now() - start;
+    const lvl = res.statusCode >= 500 ? "error"
+              : res.statusCode >= 400 ? "warn"
+              : "info";
+    logger[lvl](
+      { method: req.method, path: req.path, status: res.statusCode, ms },
+      `${req.method} ${req.path} ${res.statusCode} (${ms}ms)`,
+    );
+  });
+  next();
+});
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
 

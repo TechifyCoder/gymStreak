@@ -5,6 +5,7 @@ import { users, habits } from "../db/schema";
 import type { User } from "../db/schema";
 import { env } from "../config/env";
 import { AppError } from "../middleware/errorHandler";
+import { logger } from "../lib/logger";
 
 const oauthClient = new OAuth2Client(env.GOOGLE_WEB_CLIENT_ID);
 
@@ -18,21 +19,36 @@ interface GoogleProfile {
 }
 
 // ─── Verify Google ID token ───────────────────────────────────────────────────
+// ANY failure from google-auth-library becomes 401 INVALID_TOKEN.
+// We log at warn level so Render logs show the rejection reason without
+// leaking the raw idToken value.
 
 export async function verifyGoogleToken(idToken: string): Promise<GoogleProfile> {
-  const ticket = await oauthClient.verifyIdToken({
-    idToken,
-    audience: env.GOOGLE_WEB_CLIENT_ID,
-  });
+  let ticket;
+  try {
+    ticket = await oauthClient.verifyIdToken({
+      idToken,
+      audience: env.GOOGLE_WEB_CLIENT_ID,
+    });
+  } catch (err) {
+    // Log the library-level reason (e.g. "Token used too late", "Invalid signature")
+    // but never log the token itself.
+    logger.warn(
+      { reason: err instanceof Error ? err.message : String(err) },
+      "Google token verification failed",
+    );
+    throw new AppError(401, "INVALID_TOKEN", "Google ID token is invalid or expired");
+  }
 
   const payload = ticket.getPayload();
 
   if (!payload) {
-    throw new AppError(401, "AUTH_FAILED", "No payload in Google token");
+    logger.warn("Google verifyIdToken returned a ticket with no payload");
+    throw new AppError(401, "INVALID_TOKEN", "Google token carried no payload");
   }
 
   if (!payload["email"] || !payload["email_verified"]) {
-    throw new AppError(401, "AUTH_FAILED", "Google account email is not verified");
+    throw new AppError(401, "INVALID_TOKEN", "Google account email is missing or not verified");
   }
 
   return {

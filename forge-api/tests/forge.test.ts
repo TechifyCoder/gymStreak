@@ -154,7 +154,7 @@ describe("POST /api/v1/auth/google", () => {
     expect(typeof res.body.token).toBe("string");
   });
 
-  it("bad Google token: returns 401 AUTH_FAILED", async () => {
+  it("bad Google token: returns 401 INVALID_TOKEN", async () => {
     mocks.mockVerifyIdToken.mockRejectedValueOnce(new Error("Token is invalid or expired"));
 
     const res = await request(app)
@@ -162,10 +162,10 @@ describe("POST /api/v1/auth/google", () => {
       .send({ idToken: "garbage-token" });
 
     expect(res.status).toBe(401);
-    expect(res.body.error.code).toBe("AUTH_FAILED");
+    expect(res.body.error.code).toBe("INVALID_TOKEN");
   });
 
-  it("unverified email: returns 401 AUTH_FAILED", async () => {
+  it("unverified email: returns 401 INVALID_TOKEN", async () => {
     mocks.mockGetPayload.mockReturnValueOnce({
       sub:            "google-sub-123",
       email:          "satish@example.com",
@@ -179,7 +179,7 @@ describe("POST /api/v1/auth/google", () => {
       .send({ idToken: "unverified-email-token" });
 
     expect(res.status).toBe(401);
-    expect(res.body.error.code).toBe("AUTH_FAILED");
+    expect(res.body.error.code).toBe("INVALID_TOKEN");
   });
 
   it("missing idToken: returns 400 VALIDATION_ERROR", async () => {

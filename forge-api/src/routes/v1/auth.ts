@@ -20,9 +20,13 @@ router.post(
         throw new AppError(400, "VALIDATION_ERROR", "idToken is required");
       }
 
+      // verifyGoogleToken wraps ALL library errors as AppError(401, "INVALID_TOKEN").
+      // If it throws something else it's a genuine unexpected error → let it 500.
       const profile = await verifyGoogleToken(parsed.data.idToken);
-      const user    = await upsertUser(profile);
-      const token   = signJwt({ sub: user.id });
+
+      // DB errors from upsertUser should NOT become 401 — they propagate as 500.
+      const user  = await upsertUser(profile);
+      const token = signJwt({ sub: user.id });
 
       res.json({
         token,
@@ -34,12 +38,9 @@ router.post(
         },
       });
     } catch (err) {
-      // If it's already an AppError, pass through; otherwise wrap as 401
-      if (err instanceof AppError) {
-        next(err);
-        return;
-      }
-      next(new AppError(401, "AUTH_FAILED", "Google authentication failed"));
+      // AppError (including INVALID_TOKEN from verifyGoogleToken) passes through as-is.
+      // Everything else reaches the global error handler which logs it and returns 500.
+      next(err);
     }
   },
 );
