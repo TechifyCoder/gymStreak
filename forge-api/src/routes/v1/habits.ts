@@ -9,6 +9,7 @@ import { requireAuth } from "../../middleware/auth";
 import { AppError } from "../../middleware/errorHandler";
 import { todayInKolkata, weekdayOf } from "../../lib/date";
 import { computeStreak } from "../../lib/streak";
+import { getBadgesPayload } from "../../services/badges.service";
 
 const router = Router();
 
@@ -197,6 +198,37 @@ router.get(
         hasLocation:             habit.locationLat !== null && habit.locationLng !== null,
         week,
       });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// ─── GET /api/v1/habits/gym/badges ───────────────────────────────────────────
+
+router.get(
+  "/gym/badges",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.user!;
+
+      const habitRows = await withDbRetry(() =>
+        db
+          .select()
+          .from(habits)
+          .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym"))),
+      );
+      const habit = habitRows[0];
+      if (!habit) {
+        throw new AppError(404, "HABIT_NOT_FOUND", "Gym habit not found");
+      }
+
+      const payload = await getBadgesPayload(
+        user.id,
+        habit.id,
+        habit.offWeekdays as number[],
+      );
+      res.json(payload);
     } catch (err) {
       next(err);
     }

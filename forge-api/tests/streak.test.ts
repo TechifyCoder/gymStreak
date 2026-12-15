@@ -288,4 +288,18 @@ describe("computeStreak (with 3 grace days/month)", () => {
     expect(r.graceRemainingThisMonth).toBe(2);
     expect(r.todayMissOutcome).toBe("forgiven");
   });
+
+  it("tracks milestoneDates using the single-source MILESTONES list (earliest date wins)", () => {
+    const run1 = [
+      "2024-03-04", "2024-03-05", "2024-03-06", "2024-03-07",
+      "2024-03-08", "2024-03-09",
+      "2024-03-11", // 7th day of run 1
+    ];
+    // Reset after Mar 12..15 misses, then reach 3 again on Mar 20
+    const run2 = ["2024-03-18", "2024-03-19", "2024-03-20"];
+    const r = computeStreak([...run1, ...run2], "2024-03-20");
+    expect(r.milestoneDates[3]).toBe("2024-03-06");
+    expect(r.milestoneDates[7]).toBe("2024-03-11");
+    expect(r.milestoneDates[14]).toBeUndefined();
+  });
 });

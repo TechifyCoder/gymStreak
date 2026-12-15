@@ -11,6 +11,7 @@ import { todayInKolkata, weekdayOf } from "../../lib/date";
 import { haversineMetres } from "../../lib/haversine";
 import { computeStreak } from "../../lib/streak";
 import { logger } from "../../lib/logger";
+import { awardBadges } from "../../services/badges.service";
 
 const router = Router();
 router.use(requireAuth);
@@ -147,6 +148,24 @@ router.post(
         const allDates = allRows.map((r) => r.checkinDate);
         const streak = computeStreak(allDates, today, habit.offWeekdays as number[]);
 
+        // Award milestone badges inside an isolated try/catch so a badge error
+        // can NEVER make a saved check-in fail.
+        let newBadges: number[] = [];
+        try {
+          newBadges = await awardBadges(user.id, habit.id, streak);
+        } catch (badgeErr) {
+          logger.error(
+            {
+              type:    "BADGE_AWARD_ERROR",
+              userId:  user.id,
+              habitId: habit.id,
+              err:     badgeErr instanceof Error ? badgeErr.message : String(badgeErr),
+              stack:   badgeErr instanceof Error ? badgeErr.stack : undefined,
+            },
+            "Failed to award badges after check-in (continuing)",
+          );
+        }
+
         res.status(201).json({
           checkin: {
             id:          checkin.id,
@@ -158,6 +177,7 @@ router.post(
           distanceM:            Math.round(distanceM),
           currentStreak:        streak.currentStreak,
           justReachedMilestone: streak.justReachedMilestone,
+          newBadges,
         });
       } catch (dbErr) {
         // Postgres unique-violation

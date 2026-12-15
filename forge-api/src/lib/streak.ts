@@ -20,7 +20,7 @@
  *   - Best streak = longest run ever, using the same rules.
  */
 
-import { GRACE_DAYS_PER_MONTH } from "../config/streak";
+import { GRACE_DAYS_PER_MONTH, MILESTONES } from "../config/streak";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -55,9 +55,9 @@ function nextDay(s: string): string {
   return fmt(d);
 }
 
-// ─── Milestones ───────────────────────────────────────────────────────────────
+// ─── Milestones (imported from config/streak.ts) ─────────────────────────────
 
-const MILESTONES = [3, 7, 14, 30, 60, 100, 200, 365] as const;
+const MILESTONE_SET = new Set<number>(MILESTONES);
 
 function nextMilestone(streak: number): { target: number; daysToGo: number } | null {
   for (const m of MILESTONES) {
@@ -67,7 +67,7 @@ function nextMilestone(streak: number): { target: number; daysToGo: number } | n
 }
 
 function justReachedMilestone(streak: number): number | null {
-  return MILESTONES.includes(streak as typeof MILESTONES[number]) ? streak : null;
+  return MILESTONE_SET.has(streak) ? streak : null;
 }
 
 // ─── Core ─────────────────────────────────────────────────────────────────────
@@ -87,6 +87,8 @@ export interface StreakResult {
   graceRemainingThisMonth: number;
   graceAllowance:          number;
   todayMissOutcome:        TodayMissOutcome;
+  /** Earliest YYYY-MM-DD date in history on which a running streak first reached each milestone. */
+  milestoneDates:          Record<number, string>;
 }
 
 export function computeStreak(
@@ -115,6 +117,7 @@ export function computeStreak(
       graceRemainingThisMonth: GRACE_DAYS_PER_MONTH,
       graceAllowance:          GRACE_DAYS_PER_MONTH,
       todayMissOutcome:        null,
+      milestoneDates:          {},
     };
   }
 
@@ -127,6 +130,7 @@ export function computeStreak(
   let best = 0;
   const graceUsed: Record<string, number> = {};
   const forgivenDates: string[] = [];
+  const milestoneDates: Record<number, string> = {};
 
   for (let d = firstCheckin; d <= today; d = nextDay(d)) {
     if (offSet.has(weekdayOfStr(d))) {
@@ -137,6 +141,9 @@ export function computeStreak(
     if (checkinSet.has(d)) {
       streak += 1;
       if (streak > best) best = streak;
+      if (MILESTONE_SET.has(streak) && milestoneDates[streak] === undefined) {
+        milestoneDates[streak] = d;
+      }
     } else if (d === today) {
       // Today is not over yet — keep streak alive without spending grace
       continue;
@@ -180,6 +187,7 @@ export function computeStreak(
     graceRemainingThisMonth,
     graceAllowance: GRACE_DAYS_PER_MONTH,
     todayMissOutcome,
+    milestoneDates,
   };
 }
 
