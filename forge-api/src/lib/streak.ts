@@ -1,28 +1,55 @@
 /**
- * computeStreak — PURE function. No DB, no clock, no side effects.
+ * Streak engine — PURE functions. No DB, no clock, no side effects.
  *
- * @param checkinDates - Array of "YYYY-MM-DD" strings (Asia/Kolkata) the user checked in.
- * @param today        - Today's "YYYY-MM-DD" in Asia/Kolkata.
- * @param offWeekdays  - JS weekday numbers that are rest days (0=Sun). Default [0].
+ * Single source of truth: both `getDayStatuses()` and `computeStreak()`
+ * execute `evaluateHistory()` so the calendar and the streak always agree.
  *
  * Rules:
  *   - Off-days are neutral: they never add to or break a streak and never use grace.
- *   - A normal day counts only if it has a check-in.
- *   - Each calendar month gets GRACE_DAYS_PER_MONTH (3) grace days.
- *   - While streak > 0, a missed scheduled day is forgiven if fewer than 3 days
- *     were already forgiven in that calendar month (does not add or reset streak).
- *   - A 4th miss in the same month resets streak to 0, leaving no grace for the
- *     rest of that calendar month.
+ *   - A check-in on a rest day is marked "done" in getDayStatuses(), while remaining
+ *     neutral for streak counting (matching existing v1.0/v1.1 rules).
+ *   - Each calendar month gets `graceAllowance` (default GRACE_DAYS_PER_MONTH = 3)
+ *     grace days evaluated chronologically from the first check-in onward.
+ *   - While streak > 0, a missed scheduled day is forgiven if fewer than
+ *     `graceAllowance` days were already forgiven in that calendar month.
+ *   - A miss once that month's allowance is exhausted resets streak to 0, leaving
+ *     no grace for the rest of that calendar month.
  *   - Misses while streak === 0 spend no grace.
- *   - Days before the user's first check-in are never treated as missed.
- *   - Today is never a miss until the day ends.
- *   - Forgiveness is applied chronologically (earliest miss first).
- *   - Best streak = longest run ever, using the same rules.
+ *   - Days before the user's first check-in or after `today` are "none".
+ *   - `today` is never marked "missed" while the day is still in progress.
  */
 
 import { GRACE_DAYS_PER_MONTH, MILESTONES } from "../config/streak";
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+export type DayStatus = "done" | "grace" | "missed" | "rest" | "none";
+
+export interface DayStatusEntry {
+  date:   string;
+  status: DayStatus;
+}
+
+export type TodayMissOutcome = "forgiven" | "reset" | null;
+
+export interface StreakResult {
+  currentStreak:           number;
+  bestStreak:              number;
+  totalCheckins:           number;
+  checkedInToday:          boolean;
+  todayIsRestDay:          boolean;
+  nextMilestone:           { target: number; daysToGo: number } | null;
+  justReachedMilestone:    number | null;
+  forgivenDates:           string[];
+  graceUsedThisMonth:      number;
+  graceRemainingThisMonth: number;
+  graceAllowance:          number;
+  todayMissOutcome:        TodayMissOutcome;
+  /** Earliest YYYY-MM-DD date in history on which a running streak first reached each milestone. */
+  milestoneDates:          Record<number, string>;
+}
+
+// ─── Pure date helpers (UTC math on YYYY-MM-DD strings) ──────────────────────
 
 /** Parse "YYYY-MM-DD" into a Date at midnight UTC. */
 function parseDate(s: string): Date {
@@ -39,7 +66,7 @@ function fmt(d: Date): string {
 }
 
 /** JS weekday (0=Sun) for a "YYYY-MM-DD" string treated as UTC. */
-function weekdayOfStr(s: string): number {
+export function weekdayOfStr(s: string): number {
   return parseDate(s).getUTCDay();
 }
 
@@ -70,25 +97,120 @@ function justReachedMilestone(streak: number): number | null {
   return MILESTONE_SET.has(streak) ? streak : null;
 }
 
-// ─── Core ─────────────────────────────────────────────────────────────────────
+// ─── Shared single-pass evaluator ─────────────────────────────────────────────
 
-export type TodayMissOutcome = "forgiven" | "reset" | null;
+interface HistoryEvaluation {
+  statuses:       DayStatusEntry[];
+  currentStreak:  number;
+  bestStreak:     number;
+  forgivenDates:  string[];
+  graceUsed:      Record<string, number>;
+  milestoneDates: Record<number, string>;
+}
 
-export interface StreakResult {
-  currentStreak:           number;
-  bestStreak:              number;
-  totalCheckins:           number;
-  checkedInToday:          boolean;
-  todayIsRestDay:          boolean;
-  nextMilestone:           { target: number; daysToGo: number } | null;
-  justReachedMilestone:    number | null;
-  forgivenDates:           string[];
-  graceUsedThisMonth:      number;
-  graceRemainingThisMonth: number;
-  graceAllowance:          number;
-  todayMissOutcome:        TodayMissOutcome;
-  /** Earliest YYYY-MM-DD date in history on which a running streak first reached each milestone. */
-  milestoneDates:          Record<number, string>;
+function evaluateHistory(
+  checkinDates: string[],
+  offWeekdays: number[],
+  startDate: string,
+  endDate: string,
+  graceAllowance: number,
+  today: string,
+): HistoryEvaluation {
+  const offSet = new Set(offWeekdays);
+  const checkinSet = new Set(checkinDates);
+  const graceUsed: Record<string, number> = {};
+  const forgivenDates: string[] = [];
+  const milestoneDates: Record<number, string> = {};
+  const statusMap = new Map<string, DayStatus>();
+
+  let streak = 0;
+  let best = 0;
+
+  if (checkinSet.size > 0) {
+    const sorted = [...checkinSet].sort();
+    const firstCheckin = sorted[0]!;
+    const evalEnd = endDate < today ? endDate : today;
+
+    // Evaluate chronologically from firstCheckin so earlier months' misses
+    // properly advance streak and monthly grace usage.
+    for (let d = firstCheckin; d <= evalEnd; d = nextDay(d)) {
+      const isOff = offSet.has(weekdayOfStr(d));
+      const hasCheckin = checkinSet.has(d);
+
+      if (hasCheckin) {
+        statusMap.set(d, "done");
+        // Rest-day check-in displays as "done" but stays neutral for streak count
+        if (!isOff) {
+          streak += 1;
+          if (streak > best) best = streak;
+          if (MILESTONE_SET.has(streak) && milestoneDates[streak] === undefined) {
+            milestoneDates[streak] = d;
+          }
+        }
+      } else if (isOff) {
+        statusMap.set(d, "rest");
+      } else if (d === today) {
+        // Today is still in progress — never mark missed or spend grace
+        statusMap.set(d, "none");
+      } else if (streak === 0) {
+        // Nothing to protect — spend no grace
+        statusMap.set(d, "missed");
+      } else {
+        const month = monthOf(d);
+        const used = graceUsed[month] ?? 0;
+        if (used < graceAllowance) {
+          graceUsed[month] = used + 1;
+          forgivenDates.push(d);
+          statusMap.set(d, "grace");
+        } else {
+          streak = 0;
+          statusMap.set(d, "missed");
+        }
+      }
+    }
+  }
+
+  const statuses: DayStatusEntry[] = [];
+  if (startDate <= endDate) {
+    for (let d = startDate; d <= endDate; d = nextDay(d)) {
+      statuses.push({ date: d, status: statusMap.get(d) ?? "none" });
+    }
+  }
+
+  return {
+    statuses,
+    currentStreak: streak,
+    bestStreak: best,
+    forgivenDates,
+    graceUsed,
+    milestoneDates,
+  };
+}
+
+// ─── Public API ───────────────────────────────────────────────────────────────
+
+/**
+ * Returns per-day status for every YYYY-MM-DD in [startDate, endDate].
+ * Evaluates grace chronologically from the user's first check-in onward.
+ *
+ * @param today - Optional IST "YYYY-MM-DD" cutoff for future/pending days (defaults to endDate).
+ */
+export function getDayStatuses(
+  checkinDates: string[],
+  offWeekdays: number[],
+  startDate: string,
+  endDate: string,
+  graceAllowance: number = GRACE_DAYS_PER_MONTH,
+  today: string = endDate,
+): DayStatusEntry[] {
+  return evaluateHistory(
+    checkinDates,
+    offWeekdays,
+    startDate,
+    endDate,
+    graceAllowance,
+    today,
+  ).statuses;
 }
 
 export function computeStreak(
@@ -121,73 +243,46 @@ export function computeStreak(
     };
   }
 
-  // Sort unique dates ascending to find the first check-in
   const sorted = [...checkinSet].sort();
   const firstCheckin = sorted[0]!;
 
-  // Single chronological pass from firstCheckin to today
-  let streak = 0;
-  let best = 0;
-  const graceUsed: Record<string, number> = {};
-  const forgivenDates: string[] = [];
-  const milestoneDates: Record<number, string> = {};
+  // Single source of truth: delegate chronological evaluation to evaluateHistory
+  // (the same function backing getDayStatuses).
+  const evaluated = evaluateHistory(
+    checkinDates,
+    offWeekdays,
+    firstCheckin,
+    today,
+    GRACE_DAYS_PER_MONTH,
+    today,
+  );
 
-  for (let d = firstCheckin; d <= today; d = nextDay(d)) {
-    if (offSet.has(weekdayOfStr(d))) {
-      // Off weekday is neutral (a check-in on it is ignored for counting)
-      continue;
-    }
-
-    if (checkinSet.has(d)) {
-      streak += 1;
-      if (streak > best) best = streak;
-      if (MILESTONE_SET.has(streak) && milestoneDates[streak] === undefined) {
-        milestoneDates[streak] = d;
-      }
-    } else if (d === today) {
-      // Today is not over yet — keep streak alive without spending grace
-      continue;
-    } else if (streak === 0) {
-      // Nothing to protect — spend no grace
-      continue;
-    } else {
-      const month = monthOf(d);
-      const used = graceUsed[month] ?? 0;
-      if (used < GRACE_DAYS_PER_MONTH) {
-        graceUsed[month] = used + 1;
-        forgivenDates.push(d);
-      } else {
-        streak = 0;
-      }
-    }
-  }
-
-  const graceUsedThisMonth = graceUsed[monthOf(today)] ?? 0;
+  const graceUsedThisMonth = evaluated.graceUsed[monthOf(today)] ?? 0;
   const graceRemainingThisMonth = Math.max(0, GRACE_DAYS_PER_MONTH - graceUsedThisMonth);
 
   const todayMissOutcome: TodayMissOutcome =
-    !todayIsRestDay && !checkedInToday && streak > 0
+    !todayIsRestDay && !checkedInToday && evaluated.currentStreak > 0
       ? graceRemainingThisMonth > 0
         ? "forgiven"
         : "reset"
       : null;
 
-  const milestone = checkedInToday ? justReachedMilestone(streak) : null;
+  const milestone = checkedInToday ? justReachedMilestone(evaluated.currentStreak) : null;
 
   return {
-    currentStreak: streak,
-    bestStreak: best,
+    currentStreak:           evaluated.currentStreak,
+    bestStreak:              evaluated.bestStreak,
     totalCheckins,
     checkedInToday,
     todayIsRestDay,
-    nextMilestone: nextMilestone(streak),
-    justReachedMilestone: milestone,
-    forgivenDates,
+    nextMilestone:           nextMilestone(evaluated.currentStreak),
+    justReachedMilestone:    milestone,
+    forgivenDates:           evaluated.forgivenDates,
     graceUsedThisMonth,
     graceRemainingThisMonth,
-    graceAllowance: GRACE_DAYS_PER_MONTH,
+    graceAllowance:          GRACE_DAYS_PER_MONTH,
     todayMissOutcome,
-    milestoneDates,
+    milestoneDates:          evaluated.milestoneDates,
   };
 }
 

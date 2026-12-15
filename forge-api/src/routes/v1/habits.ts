@@ -1,15 +1,17 @@
 import { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
-import { eq, and } from "drizzle-orm";
+import { eq, and, asc, lte } from "drizzle-orm";
 import { db } from "../../db/client";
 import { withDbRetry } from "../../db/retry";
 import { habits, checkins } from "../../db/schema";
+import { GRACE_DAYS_PER_MONTH } from "../../config/streak";
 import { requireAuth } from "../../middleware/auth";
 import { AppError } from "../../middleware/errorHandler";
 import { todayInKolkata, weekdayOf } from "../../lib/date";
-import { computeStreak } from "../../lib/streak";
+import { computeStreak, getDayStatuses, weekdayOfStr } from "../../lib/streak";
 import { getBadgesPayload } from "../../services/badges.service";
+import { computeStats } from "../../stats/computeStats";
 
 const router = Router();
 
@@ -197,6 +199,243 @@ router.get(
         todayMissOutcome:        streak.todayMissOutcome,
         hasLocation:             habit.locationLat !== null && habit.locationLng !== null,
         week,
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// ─── GET /api/v1/habits/gym/history?month=YYYY-MM ───────────────────────────
+
+const MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function monthBounds(month: string): { start: string; end: string } {
+  const [yStr, mStr] = month.split("-");
+  const year = Number(yStr);
+  const mon = Number(mStr);
+  const lastDay = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  return {
+    start: `${month}-01`,
+    end:   `${month}-${String(lastDay).padStart(2, "0")}`,
+  };
+}
+
+router.get(
+  "/gym/history",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.user!;
+      const monthParam = req.query["month"];
+      const month = typeof monthParam === "string" ? monthParam : "";
+
+      if (!MONTH_REGEX.test(month)) {
+        res.status(400).json({ error: "INVALID_MONTH" });
+        return;
+      }
+
+      const habitRows = await withDbRetry(() =>
+        db
+          .select()
+          .from(habits)
+          .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym"))),
+      );
+      const habit = habitRows[0];
+      if (!habit) {
+        throw new AppError(404, "HABIT_NOT_FOUND", "Gym habit not found");
+      }
+
+      const today = todayInKolkata();
+      const currentMonth = today.slice(0, 7);
+      const { start: monthStart, end: monthEnd } = monthBounds(month);
+      const offWeekdays = habit.offWeekdays as number[];
+
+      // Single indexed query: all valid check-ins from first check-in up to monthEnd
+      const rows = await withDbRetry(() =>
+        db
+          .select({
+            checkinDate: checkins.checkinDate,
+            checkedAt:   checkins.checkedAt,
+          })
+          .from(checkins)
+          .where(
+            and(
+              eq(checkins.userId, user.id),
+              eq(checkins.habitId, habit.id),
+              eq(checkins.valid, true),
+              lte(checkins.checkinDate, monthEnd),
+            ),
+          )
+          .orderBy(asc(checkins.checkinDate)),
+      );
+
+      let firstMonth: string;
+      if (rows.length > 0) {
+        firstMonth = rows[0]!.checkinDate.slice(0, 7);
+      } else {
+        // Check if user has a later first check-in so MONTH_OUT_OF_RANGE returns the real firstMonth
+        const earliestRows = await withDbRetry(() =>
+          db
+            .select({ checkinDate: checkins.checkinDate })
+            .from(checkins)
+            .where(
+              and(
+                eq(checkins.userId, user.id),
+                eq(checkins.habitId, habit.id),
+                eq(checkins.valid, true),
+              ),
+            )
+            .orderBy(asc(checkins.checkinDate))
+            .limit(1),
+        );
+        firstMonth = earliestRows[0] ? earliestRows[0].checkinDate.slice(0, 7) : currentMonth;
+      }
+
+      if (month < firstMonth || month > currentMonth) {
+        res.status(400).json({
+          error: "MONTH_OUT_OF_RANGE",
+          firstMonth,
+          currentMonth,
+        });
+        return;
+      }
+
+      const checkedAtMap = new Map<string, string>();
+      const checkinDates: string[] = [];
+      for (const r of rows) {
+        checkinDates.push(r.checkinDate);
+        if (r.checkedAt) {
+          checkedAtMap.set(
+            r.checkinDate,
+            r.checkedAt instanceof Date ? r.checkedAt.toISOString() : String(r.checkedAt),
+          );
+        }
+      }
+
+      const dayStatuses = getDayStatuses(
+        checkinDates,
+        offWeekdays,
+        monthStart,
+        monthEnd,
+        GRACE_DAYS_PER_MONTH,
+        today,
+      );
+
+      const days = dayStatuses.map((entry) => {
+        if (entry.status === "done") {
+          const checkedInAt = checkedAtMap.get(entry.date);
+          return checkedInAt
+            ? { date: entry.date, status: entry.status, checkedInAt }
+            : { date: entry.date, status: entry.status };
+        }
+        return { date: entry.date, status: entry.status };
+      });
+
+      let done = 0;
+      let grace = 0;
+      let missed = 0;
+      let rest = 0;
+      let bestRunInMonth = 0;
+      let running = 0;
+
+      for (const day of days) {
+        if (day.status === "done") {
+          done += 1;
+          running += 1;
+          if (running > bestRunInMonth) bestRunInMonth = running;
+        } else if (day.status === "grace") {
+          grace += 1;
+          running += 1;
+          if (running > bestRunInMonth) bestRunInMonth = running;
+        } else if (day.status === "rest") {
+          rest += 1;
+        } else {
+          if (day.status === "missed") missed += 1;
+          running = 0;
+        }
+      }
+
+      const todayIsRestDay = offWeekdays.includes(weekdayOfStr(today));
+      const todayPending =
+        month === currentMonth && !todayIsRestDay && !checkedAtMap.has(today);
+
+      res.set(
+        "Cache-Control",
+        month < currentMonth ? "private, max-age=60" : "no-store",
+      );
+
+      res.json({
+        month,
+        firstMonth,
+        currentMonth,
+        ...(todayPending ? { todayPending: true } : {}),
+        days,
+        stats: {
+          done,
+          grace,
+          missed,
+          rest,
+          bestRunInMonth,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// ─── GET /api/v1/habits/gym/stats ────────────────────────────────────────────
+
+router.get(
+  "/gym/stats",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.user!;
+
+      const habitRows = await withDbRetry(() =>
+        db
+          .select()
+          .from(habits)
+          .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym"))),
+      );
+      const habit = habitRows[0];
+      if (!habit) {
+        throw new AppError(404, "HABIT_NOT_FOUND", "Gym habit not found");
+      }
+
+      // Single indexed query for all valid check-ins of this habit
+      const rows = await withDbRetry(() =>
+        db
+          .select({
+            checkinDate: checkins.checkinDate,
+            checkedAt:   checkins.checkedAt,
+          })
+          .from(checkins)
+          .where(
+            and(
+              eq(checkins.userId, user.id),
+              eq(checkins.habitId, habit.id),
+              eq(checkins.valid, true),
+            ),
+          )
+          .orderBy(asc(checkins.checkinDate)),
+      );
+
+      const today = todayInKolkata();
+      const stats = computeStats({
+        checkins: rows.map((r) => ({
+          date:        r.checkinDate,
+          checkedInAt: r.checkedAt instanceof Date ? r.checkedAt.toISOString() : String(r.checkedAt),
+        })),
+        offWeekdays:    habit.offWeekdays as number[],
+        todayIST:       today,
+        graceAllowance: GRACE_DAYS_PER_MONTH,
+      });
+
+      res.set("Cache-Control", "private, max-age=60");
+      res.json({
+        ...stats,
+        generatedAt: new Date().toISOString(),
       });
     } catch (err) {
       next(err);
