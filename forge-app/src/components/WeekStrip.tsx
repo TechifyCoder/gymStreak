@@ -11,7 +11,7 @@ import Animated, {
   withSequence,
   withTiming,
 } from "react-native-reanimated";
-import { Check, Moon } from "lucide-react-native";
+import { Check, Moon, Shield } from "lucide-react-native";
 import { theme } from "../theme";
 import { AppText } from "./AppText";
 import type { WeekDay } from "../types/api";
@@ -70,6 +70,9 @@ function DayCircle({ day }: { day: WeekDay }) {
         {(day.status === "rest") && (
           <Moon size={11} color={iconColor} strokeWidth={1.75} />
         )}
+        {day.status === "grace" && (
+          <Shield size={12} color={iconColor} strokeWidth={1.75} />
+        )}
         {day.status === "missed" && (
           <View style={styles.missedDot} />
         )}
@@ -115,6 +118,13 @@ function getStyles(status: WeekDay["status"]): {
         bgColor:      "rgba(255,92,92,0.08)",
         borderColor:  "rgba(255,92,92,0.2)",
       };
+    case "grace":
+      return {
+        circleStyle:  {},
+        iconColor:    theme.colors.grace,
+        bgColor:      "rgba(255,176,32,0.12)",
+        borderColor:  theme.colors.grace,
+      };
     case "rest":
       return {
         circleStyle:  {},
@@ -137,6 +147,7 @@ function getLabelColor(status: WeekDay["status"]): string {
   switch (status) {
     case "done":     return theme.colors.success;
     case "today":    return theme.colors.accent;
+    case "grace":    return theme.colors.grace;
     case "rest":     return theme.colors.rest;
     case "missed":   return theme.colors.danger;
     default:         return theme.colors.textFaint;

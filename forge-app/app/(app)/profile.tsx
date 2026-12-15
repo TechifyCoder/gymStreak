@@ -41,7 +41,7 @@ import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
 import { useAuth } from "../../src/auth/AuthContext";
 import { api } from "../../src/api/client";
 import { useSlowLoading } from "../../src/hooks/useSlowLoading";
-import { queryKeys } from "../../src/lib/queryClient";
+import { queryKeys, APP_VERSION } from "../../src/lib/queryClient";
 import type { GymHabit } from "../../src/types/api";
 import {
   loadReminderSettings,
@@ -341,7 +341,7 @@ export default function ProfileScreen() {
           <View style={styles.rowText}>
             <AppText style={styles.rowTitle}>Version</AppText>
           </View>
-          <AppText style={styles.rowSub}>1.0.0</AppText>
+          <AppText style={styles.rowSub}>{APP_VERSION}</AppText>
         </View>
       </Card>
 

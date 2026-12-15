@@ -17,6 +17,7 @@ export const colors = {
   success: "#3DDC97",
   danger:  "#FF5C5C",
   rest:    "#7C8CFF",
+  grace:   "#FFB020",
 } as const;
 
 // ─── Font families (must match useFonts key names exactly) ───────────────────

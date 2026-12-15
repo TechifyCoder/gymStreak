@@ -8,7 +8,7 @@ import {
   View,
 } from "react-native";
 import { useIsRestoring, useQuery } from "@tanstack/react-query";
-import { Check, ChevronLeft, ChevronRight, Moon, X } from "lucide-react-native";
+import { Check, ChevronLeft, ChevronRight, Moon, Shield, X } from "lucide-react-native";
 import * as FileSystem from "expo-file-system";
 import * as Haptics from "expo-haptics";
 
@@ -22,6 +22,7 @@ import { api, ApiError } from "../../src/api/client";
 import { useSlowLoading } from "../../src/hooks/useSlowLoading";
 import { queryKeys } from "../../src/lib/queryClient";
 import { getCheckinPhoto } from "../../src/lib/checkinStorage";
+import type { GymSummary } from "../../src/types/api";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -32,7 +33,7 @@ interface CheckinRecord {
   distanceM:   number | null;
 }
 
-type DayStatus = "done" | "missed" | "rest" | "future";
+type DayStatus = "done" | "missed" | "grace" | "rest" | "future";
 
 interface CalendarDay {
   date:    string | null; // null = padding
@@ -63,8 +64,14 @@ function monthRange(year: number, month: number): { from: string; to: string } {
   return { from, to };
 }
 
-function buildCalendar(year: number, month: number, checkins: CheckinRecord[]): CalendarDay[] {
+function buildCalendar(
+  year: number,
+  month: number,
+  checkins: CheckinRecord[],
+  forgivenDates: string[],
+): CalendarDay[] {
   const checkinMap = new Map(checkins.map((c) => [c.checkinDate, c]));
+  const forgivenSet = new Set(forgivenDates);
   const today = todayDateStr();
   const { from } = monthRange(year, month);
   const firstWd = new Date(from + "T00:00:00Z").getUTCDay(); // 0=Sun
@@ -83,10 +90,11 @@ function buildCalendar(year: number, month: number, checkins: CheckinRecord[]): 
     const checkin = checkinMap.get(dateStr) ?? null;
 
     let status: DayStatus;
-    if (isFuture)       status = "future";
-    else if (isOff)     status = "rest";
-    else if (checkin)   status = "done";
-    else                status = "missed";
+    if (isFuture)                     status = "future";
+    else if (isOff)                   status = "rest";
+    else if (checkin)                 status = "done";
+    else if (forgivenSet.has(dateStr)) status = "grace";
+    else                              status = "missed";
 
     days.push({ date: dateStr, status, checkin });
   }
@@ -112,6 +120,13 @@ export default function HistoryScreen() {
         `/api/v1/checkins?from=${from}&to=${to}`,
       ),
   });
+
+  // Reuse cached summary for forgiven dates (gracefully empty on old cached data)
+  const summaryQuery = useQuery({
+    queryKey: queryKeys.summary,
+    queryFn:  () => api.get<GymSummary>("/api/v1/habits/gym/summary"),
+  });
+  const forgivenDates = summaryQuery.data?.forgivenDates ?? [];
 
   const hasCachedData = checkinsQuery.data != null;
   const checkins = checkinsQuery.data?.checkins ?? [];
@@ -147,7 +162,7 @@ export default function HistoryScreen() {
     setSelected({ record: day.checkin, photoUri: resolvedPath });
   };
 
-  const calendar = buildCalendar(year, month, checkins);
+  const calendar = buildCalendar(year, month, checkins, forgivenDates);
   const errorMsg =
     checkinsQuery.error instanceof ApiError
       ? checkinsQuery.error.message
@@ -220,6 +235,8 @@ export default function HistoryScreen() {
                         {day.date ? (
                           day.status === "done" ? (
                             <Check size={13} color={theme.colors.background} strokeWidth={2.5} />
+                          ) : day.status === "grace" ? (
+                            <Shield size={12} color={theme.colors.grace} strokeWidth={1.75} />
                           ) : day.status === "rest" ? (
                             <Moon size={12} color={theme.colors.rest} strokeWidth={1.75} />
                           ) : (
@@ -247,8 +264,18 @@ export default function HistoryScreen() {
             {/* Legend */}
             <View style={styles.legend}>
               <LegendItem color={theme.colors.success} label="Checked in" />
-              <LegendItem color={theme.colors.rest}    label="Rest day"    icon />
-              <LegendItem color="rgba(255,92,92,0.3)"  label="Missed"      />
+              <LegendItem
+                color="rgba(255,176,32,0.14)"
+                borderColor={theme.colors.grace}
+                label="Grace"
+                icon={<Shield size={9} color={theme.colors.grace} strokeWidth={1.75} />}
+              />
+              <LegendItem
+                color="rgba(124,140,255,0.14)"
+                label="Rest"
+                icon={<Moon size={9} color={theme.colors.rest} strokeWidth={1.75} />}
+              />
+              <LegendItem color="rgba(255,92,92,0.3)"  label="Missed" />
             </View>
           </>
         )}
@@ -305,11 +332,27 @@ export default function HistoryScreen() {
   );
 }
 
-function LegendItem({ color, label, icon }: { color: string; label: string; icon?: boolean }) {
+function LegendItem({
+  color,
+  borderColor,
+  label,
+  icon,
+}: {
+  color: string;
+  borderColor?: string;
+  label: string;
+  icon?: React.ReactNode;
+}) {
   return (
     <View style={styles.legendItem}>
-      <View style={[styles.legendDot, { backgroundColor: color }]}>
-        {icon && <Moon size={9} color={theme.colors.rest} strokeWidth={1.75} />}
+      <View
+        style={[
+          styles.legendDot,
+          { backgroundColor: color },
+          borderColor ? { borderWidth: 1, borderColor } : undefined,
+        ]}
+      >
+        {icon}
       </View>
       <AppText variant="caption" color={theme.colors.textFaint}>{label}</AppText>
     </View>
@@ -319,6 +362,7 @@ function LegendItem({ color, label, icon }: { color: string; label: string; icon
 function getDayCircleStyle(status: DayStatus): object {
   switch (status) {
     case "done":   return { backgroundColor: theme.colors.success, borderColor: theme.colors.success };
+    case "grace":  return { backgroundColor: "rgba(255,176,32,0.12)", borderColor: theme.colors.grace };
     case "rest":   return { backgroundColor: "rgba(124,140,255,0.1)", borderColor: "rgba(124,140,255,0.2)" };
     case "missed": return { backgroundColor: "rgba(255,92,92,0.08)", borderColor: "rgba(255,92,92,0.15)" };
     default:       return { borderColor: "transparent", backgroundColor: "transparent" };
@@ -345,7 +389,7 @@ const styles = StyleSheet.create({
   dayCircle:   { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: "center", justifyContent: "center", borderColor: "transparent" },
   dayNum:      { fontSize: 12, fontFamily: "Inter_500Medium" },
   wakingText:  { marginTop: 16, textAlign: "center", lineHeight: 20, paddingHorizontal: 12 },
-  legend:      { flexDirection: "row", justifyContent: "center", gap: 20, marginTop: 20 },
+  legend:      { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 16, marginTop: 20 },
   legendItem:  { flexDirection: "row", alignItems: "center", gap: 6 },
   legendDot:   { width: 16, height: 16, borderRadius: 8, alignItems: "center", justifyContent: "center" },
   // Modal

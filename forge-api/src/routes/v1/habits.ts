@@ -152,6 +152,7 @@ router.get(
       monday.setUTCDate(monday.getUTCDate() - daysSinceMonday);
 
       const checkinSet = new Set(checkinDates);
+      const forgivenSet = new Set(streak.forgivenDates);
       const offSet = new Set(offWeekdays);
 
       const week: Array<{ date: string; weekdayLabel: string; status: string }> = [];
@@ -173,6 +174,7 @@ router.get(
           // Past day
           if (checkinSet.has(dateStr))          status = "done";
           else if (offSet.has(wd))              status = "rest";
+          else if (forgivenSet.has(dateStr))    status = "grace";
           else                                  status = "missed";
         }
 
@@ -180,14 +182,19 @@ router.get(
       }
 
       res.json({
-        currentStreak:        streak.currentStreak,
-        bestStreak:           streak.bestStreak,
-        totalCheckins:        streak.totalCheckins,
-        checkedInToday:       streak.checkedInToday,
-        todayIsRestDay:       streak.todayIsRestDay,
-        nextMilestone:        streak.nextMilestone,
-        justReachedMilestone: streak.justReachedMilestone,
-        hasLocation:          habit.locationLat !== null && habit.locationLng !== null,
+        currentStreak:           streak.currentStreak,
+        bestStreak:              streak.bestStreak,
+        totalCheckins:           streak.totalCheckins,
+        checkedInToday:          streak.checkedInToday,
+        todayIsRestDay:          streak.todayIsRestDay,
+        nextMilestone:           streak.nextMilestone,
+        justReachedMilestone:    streak.justReachedMilestone,
+        forgivenDates:           streak.forgivenDates,
+        graceUsedThisMonth:      streak.graceUsedThisMonth,
+        graceRemainingThisMonth: streak.graceRemainingThisMonth,
+        graceAllowance:          streak.graceAllowance,
+        todayMissOutcome:        streak.todayMissOutcome,
+        hasLocation:             habit.locationLat !== null && habit.locationLng !== null,
         week,
       });
     } catch (err) {

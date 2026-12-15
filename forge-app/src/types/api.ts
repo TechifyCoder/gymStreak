@@ -31,19 +31,26 @@ export interface CheckinResponse {
 export interface WeekDay {
   date:         string;
   weekdayLabel: string;
-  status:       "done" | "missed" | "rest" | "today" | "upcoming";
+  status:       "done" | "missed" | "grace" | "rest" | "today" | "upcoming";
 }
 
+export type TodayMissOutcome = "forgiven" | "reset" | null;
+
 export interface GymSummary {
-  currentStreak:        number;
-  bestStreak:           number;
-  totalCheckins:        number;
-  checkedInToday:       boolean;
-  todayIsRestDay:       boolean;
-  nextMilestone:        { target: number; daysToGo: number } | null;
-  justReachedMilestone: number | null;
-  hasLocation:          boolean;
-  week:                 WeekDay[];
+  currentStreak:            number;
+  bestStreak:               number;
+  totalCheckins:            number;
+  checkedInToday:           boolean;
+  todayIsRestDay:           boolean;
+  nextMilestone:            { target: number; daysToGo: number } | null;
+  justReachedMilestone:     number | null;
+  forgivenDates?:           string[];
+  graceUsedThisMonth?:      number;
+  graceRemainingThisMonth?: number;
+  graceAllowance?:          number;
+  todayMissOutcome?:        TodayMissOutcome;
+  hasLocation:              boolean;
+  week:                     WeekDay[];
 }
 
 export interface ApiErrorBody {

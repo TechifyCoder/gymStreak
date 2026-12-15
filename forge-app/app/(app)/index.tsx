@@ -8,7 +8,7 @@ import {
 import { router } from "expo-router";
 import { useIsRestoring, useQuery } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { MapPin } from "lucide-react-native";
+import { MapPin, Shield } from "lucide-react-native";
 
 import { theme } from "../../src/theme";
 import { useAuth } from "../../src/auth/AuthContext";
@@ -118,6 +118,47 @@ export default function HomeScreen() {
     "loading":     "Loading…",
   };
 
+  const graceRemaining =
+    summary && typeof summary.graceRemainingThisMonth === "number"
+      ? summary.graceRemainingThisMonth
+      : null;
+  const graceAllowance = summary?.graceAllowance ?? 3;
+  const graceChip =
+    graceRemaining === null
+      ? null
+      : graceRemaining === 0
+        ? {
+            label: "No grace left this month",
+            color: theme.colors.danger,
+            bg: "rgba(255, 92, 92, 0.1)",
+            border: "rgba(255, 92, 92, 0.25)",
+          }
+        : graceRemaining === 1
+          ? {
+              label: "Last grace day this month",
+              color: theme.colors.grace,
+              bg: "rgba(255, 176, 32, 0.12)",
+              border: "rgba(255, 176, 32, 0.3)",
+            }
+          : {
+              label: `Grace ${graceRemaining} of ${graceAllowance} left`,
+              color: theme.colors.grace,
+              bg: "rgba(255, 176, 32, 0.12)",
+              border: "rgba(255, 176, 32, 0.3)",
+            };
+
+  const skipWarning =
+    summary &&
+    !summary.checkedInToday &&
+    !summary.todayIsRestDay &&
+    summary.hasLocation
+      ? summary.todayMissOutcome === "reset"
+        ? "Skip today and your streak resets to 0"
+        : summary.todayMissOutcome === "forgiven"
+          ? `Skip today and a grace day is used (${Math.max(0, (summary.graceRemainingThisMonth ?? 0) - 1)} left)`
+          : null
+      : null;
+
   const errorMsg =
     summaryQuery.error instanceof ApiError
       ? summaryQuery.error.message
@@ -193,6 +234,21 @@ export default function HomeScreen() {
                 target={summary.nextMilestone?.target ?? Math.max(summary.currentStreak + 1, 3)}
               />
 
+              {/* Grace days chip */}
+              {graceChip && (
+                <View
+                  style={[
+                    styles.graceChip,
+                    { backgroundColor: graceChip.bg, borderColor: graceChip.border },
+                  ]}
+                >
+                  <Shield size={13} color={graceChip.color} strokeWidth={1.75} />
+                  <AppText variant="captionMedium" color={graceChip.color}>
+                    {graceChip.label}
+                  </AppText>
+                </View>
+              )}
+
               {/* Motivation line */}
               <AppText
                 variant="body"
@@ -245,6 +301,19 @@ export default function HomeScreen() {
         {/* ── Action button ────────────────────────────────────────────── */}
         {!showFullError && (
           <View style={styles.actionWrap}>
+            {skipWarning && (
+              <AppText
+                variant="caption"
+                color={
+                  summary?.todayMissOutcome === "reset"
+                    ? theme.colors.danger
+                    : theme.colors.textMuted
+                }
+                style={styles.skipWarning}
+              >
+                {skipWarning}
+              </AppText>
+            )}
             {actionState === "no-location" ? (
               <PrimaryButton onPress={handleSetLocation} icon={<MapPin size={18} color="#fff" strokeWidth={1.75} />}>
                 {ACTION_LABEL["no-location"]}
@@ -307,6 +376,16 @@ const styles = StyleSheet.create({
     gap: 20,
     marginBottom: 32,
   },
+  graceChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: theme.radius.full,
+    borderWidth: 1,
+    marginTop: -6,
+  },
   motiv: {
     textAlign:  "center",
     lineHeight: 22,
@@ -348,5 +427,9 @@ const styles = StyleSheet.create({
   },
   actionWrap: {
     marginTop: 8,
+    gap: 10,
+  },
+  skipWarning: {
+    textAlign: "center",
   },
 });
