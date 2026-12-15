@@ -10,7 +10,7 @@ import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { useIsRestoring, useQuery } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { Award, ChevronRight, MapPin, Shield } from "lucide-react-native";
+import { Award, BarChart3, ChevronRight, MapPin, Shield } from "lucide-react-native";
 
 import { theme } from "../../src/theme";
 import { useAuth } from "../../src/auth/AuthContext";
@@ -269,10 +269,19 @@ export default function HomeScreen() {
         {summary && (
           <>
             <View style={styles.hero}>
-              <StreakRing
-                streak={summary.currentStreak}
-                target={summary.nextMilestone?.target ?? Math.max(summary.currentStreak, 1)}
-              />
+              <Pressable
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  router.push("/(app)/history");
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Open history calendar"
+              >
+                <StreakRing
+                  streak={summary.currentStreak}
+                  target={summary.nextMilestone?.target ?? Math.max(summary.currentStreak, 1)}
+                />
+              </Pressable>
 
               {/* Grace days chip */}
               {graceChip && (
@@ -306,6 +315,22 @@ export default function HomeScreen() {
                 />
                 <StatCard label="Total check-ins" value={String(summary.totalCheckins)} />
               </View>
+
+              <Pressable
+                style={styles.statsLink}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  router.push("/(app)/stats");
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Open stats"
+              >
+                <BarChart3 size={15} color={theme.colors.accent} strokeWidth={1.75} />
+                <AppText variant="captionMedium" color={theme.colors.textMuted}>
+                  View stats
+                </AppText>
+                <ChevronRight size={14} color={theme.colors.textFaint} strokeWidth={1.75} />
+              </Pressable>
             </View>
 
             {/* ── Badges card ──────────────────────────────────────────── */}
@@ -529,6 +554,19 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap:           12,
     width:         "100%",
+  },
+  statsLink: {
+    flexDirection:     "row",
+    alignItems:        "center",
+    gap:               6,
+    paddingHorizontal: 14,
+    paddingVertical:   10,
+    minHeight:         44,
+    borderRadius:      theme.radius.full,
+    backgroundColor:   theme.colors.surface,
+    borderWidth:       1,
+    borderColor:       theme.colors.border,
+    marginTop:         -6,
   },
   statCard: {
     flex:            1,

@@ -51,7 +51,7 @@ export async function loadReminderSettings(): Promise<ReminderSettings> {
 async function ensureAndroidChannel(): Promise<void> {
   if (Platform.OS !== "android") return;
   await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-    name:       "Daily gym reminder",
+    name: "Daily gym reminder",
     importance: Notifications.AndroidImportance.DEFAULT,
   });
 }
@@ -94,11 +94,11 @@ export async function scheduleReminder(s: ReminderSettings): Promise<void> {
         sound: true,
       },
       trigger: {
-        type:      Notifications.SchedulableTriggerInputTypes.WEEKLY,
+        type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
         channelId: CHANNEL_ID,
         weekday,
-        hour:      s.hour,
-        minute:    s.minute,
+        hour: s.hour,
+        minute: s.minute,
       },
     });
   }

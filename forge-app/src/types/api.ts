@@ -71,6 +71,60 @@ export interface GymSummary {
   week:                     WeekDay[];
 }
 
+export type HistoryDayStatus = "done" | "grace" | "missed" | "rest" | "none";
+
+export interface HistoryDay {
+  date:         string;
+  status:       HistoryDayStatus;
+  checkedInAt?: string;
+}
+
+export interface HistoryStats {
+  done:           number;
+  grace:          number;
+  missed:         number;
+  rest:           number;
+  bestRunInMonth: number;
+}
+
+export interface MonthHistoryResponse {
+  month:         string;
+  firstMonth:    string;
+  currentMonth:  string;
+  todayPending?: boolean;
+  days:          HistoryDay[];
+  stats:         HistoryStats;
+}
+
+export interface StatsPeriod {
+  done:      number;
+  scheduled: number;
+}
+
+export interface StatsConsistency30 extends StatsPeriod {
+  percent: number | null;
+}
+
+export interface StatsMonthlyEntry {
+  month:     string;
+  done:      number;
+  scheduled: number;
+}
+
+export interface StatsResponse {
+  totalCheckins:     number;
+  currentStreak:     number;
+  bestStreak:        number;
+  consistency30:     StatsConsistency30;
+  thisWeek:          StatsPeriod;
+  lastWeek:          StatsPeriod;
+  avgCheckinMinutes: number | null;
+  bestWeekday:       { weekday: number; count: number } | null;
+  monthly:           StatsMonthlyEntry[];
+  hasEnoughData:     boolean;
+  generatedAt:       string;
+}
+
 export interface ApiErrorBody {
   error: {
     code:       string;

@@ -16,6 +16,7 @@ import * as SplashScreen from "expo-splash-screen";
 import { GoogleSignin } from "@react-native-google-signin/google-signin";
 import { AuthProvider } from "../src/auth/AuthContext";
 import { warmUpServer } from "../src/api/client";
+import { ensureReminderChannel } from "../src/reminders/reminderService";
 import {
   APP_VERSION,
   CACHE_MAX_AGE_MS,
@@ -45,6 +46,8 @@ export default function RootLayout() {
   useEffect(() => {
     // Fire-and-forget warm-up before login finishes (70s timeout, errors ignored)
     warmUpServer();
+    // Create Android daily-reminder notification channel (HIGH importance)
+    void ensureReminderChannel();
   }, []);
 
   useEffect(() => {

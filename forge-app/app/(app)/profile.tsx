@@ -4,16 +4,12 @@
  * Route: app/(app)/profile.tsx
  */
 "use client";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import {
-  ActivityIndicator,
   Alert,
-  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
-  TextInput,
   View,
   Image,
 } from "react-native";
@@ -27,13 +23,12 @@ import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import {
   Award,
+  BarChart3,
+  Calendar,
   LogOut,
   MapPin,
-  Bell,
-  BellOff,
   Info,
   ChevronRight,
-  Clock,
 } from "lucide-react-native";
 
 import { useIsRestoring, useQuery } from "@tanstack/react-query";
@@ -45,23 +40,7 @@ import { api } from "../../src/api/client";
 import { useSlowLoading } from "../../src/hooks/useSlowLoading";
 import { queryKeys, APP_VERSION } from "../../src/lib/queryClient";
 import type { GymHabit } from "../../src/types/api";
-import {
-  loadReminderSettings,
-  saveReminderSettings,
-  scheduleReminder,
-  cancelReminder,
-  requestNotificationPermission,
-  type ReminderSettings,
-} from "../../src/lib/notifications";
-
-// ─── Hour options shown as chips ──────────────────────────────────────────────
-
-const HOUR_OPTIONS = [6, 7, 8, 9, 10, 17, 18, 19, 20, 21];
-const MINUTE_OPTIONS = [0, 15, 30, 45];
-
-function pad(n: number): string {
-  return n.toString().padStart(2, "0");
-}
+import { DailyReminderCard } from "../../src/reminders/DailyReminderCard";
 
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
@@ -79,66 +58,6 @@ export default function ProfileScreen() {
   const habitLoading = !hasCachedHabit && (isRestoring || habitQuery.isFetching || !habitQuery.isError);
   const habitError = !hasCachedHabit && !isRestoring && habitQuery.isError && !habitQuery.isFetching;
   const isSlowHabit = useSlowLoading(habitLoading, 5_000);
-
-  // ── Reminders ───────────────────────────────────────────────────────────────
-  const [reminder, setReminder] = useState<ReminderSettings>({ enabled: false, hour: 18, minute: 0 });
-  const [savingRemind, setSavingRemind] = useState(false);
-
-  // ── Load reminder settings on mount ─────────────────────────────────────────
-  useEffect(() => {
-    void loadReminder();
-  }, []);
-
-  const loadReminder = async () => {
-    const s = await loadReminderSettings();
-    setReminder(s);
-  };
-
-  // ── Reminder toggle ─────────────────────────────────────────────────────────
-  const handleReminderToggle = async (val: boolean) => {
-    if (val) {
-      const granted = await requestNotificationPermission();
-      if (!granted) {
-        Alert.alert(
-          "Notifications blocked",
-          "Open Settings and allow notifications for Forge, then try again.",
-          [
-            { text: "Cancel", style: "cancel" },
-            { text: "Open Settings", onPress: () => void Linking.openSettings() },
-          ],
-        );
-        return;
-      }
-    }
-    const next = { ...reminder, enabled: val };
-    setReminder(next);
-    setSavingRemind(true);
-    try {
-      await saveReminderSettings(next);
-      if (val) {
-        await scheduleReminder(next);
-      } else {
-        await cancelReminder();
-      }
-    } finally {
-      setSavingRemind(false);
-    }
-  };
-
-  // ── Reminder time change ────────────────────────────────────────────────────
-  const handleHourSelect = async (h: number) => {
-    const next = { ...reminder, hour: h };
-    setReminder(next);
-    await saveReminderSettings(next);
-    if (next.enabled) await scheduleReminder(next);
-  };
-
-  const handleMinuteSelect = async (m: number) => {
-    const next = { ...reminder, minute: m };
-    setReminder(next);
-    await saveReminderSettings(next);
-    if (next.enabled) await scheduleReminder(next);
-  };
 
   // ── Sign out ────────────────────────────────────────────────────────────────
   const signOutScale = useSharedValue(1);
@@ -199,6 +118,21 @@ export default function ProfileScreen() {
       contentContainerStyle={styles.scroll}
       showsVerticalScrollIndicator={false}
     >
+      {/* ── Top action: History calendar ──────────────────────────────────── */}
+      <View style={styles.topRow}>
+        <Pressable
+          style={styles.calendarBtn}
+          onPress={() => {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            router.push("/(app)/history");
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Open history calendar"
+        >
+          <Calendar size={20} color={theme.colors.text} strokeWidth={1.75} />
+        </Pressable>
+      </View>
+
       {/* ── Avatar + name ───────────────────────────────────────────────────── */}
       <View style={styles.avatarSection}>
         {user?.avatarUrl ? (
@@ -255,90 +189,9 @@ export default function ProfileScreen() {
 
       {/* ── Reminders ───────────────────────────────────────────────────────── */}
       <SectionLabel text="DAILY REMINDER" />
-      <Card>
-        {/* Toggle */}
-        <View style={styles.row}>
-          {reminder.enabled
-            ? <Bell size={18} color={theme.colors.accent} strokeWidth={1.75} />
-            : <BellOff size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
-          }
-          <View style={styles.rowText}>
-            <AppText style={styles.rowTitle}>Gym reminder</AppText>
-            <AppText style={styles.rowSub}>Mon–Sat, skips Sunday</AppText>
-          </View>
-          {savingRemind
-            ? <ActivityIndicator size="small" color={theme.colors.accent} />
-            : (
-              <Switch
-                value={reminder.enabled}
-                onValueChange={(v) => void handleReminderToggle(v)}
-                trackColor={{ false: theme.colors.surfaceRaised, true: theme.colors.accent }}
-                thumbColor="#fff"
-                ios_backgroundColor={theme.colors.surfaceRaised}
-              />
-            )
-          }
-        </View>
+      <DailyReminderCard habit={habit} />
 
-        {/* Time picker — only when enabled */}
-        {reminder.enabled && (
-          <>
-            <Divider />
-            <View style={styles.timeSection}>
-              <View style={styles.timeLabelRow}>
-                <Clock size={14} color={theme.colors.textMuted} strokeWidth={1.75} />
-                <AppText style={styles.timeLabelText}>
-                  {pad(reminder.hour)}:{pad(reminder.minute)}
-                </AppText>
-              </View>
-
-              {/* Hour chips */}
-              <AppText style={styles.chipGroupLabel}>Hour</AppText>
-              <View style={styles.chips}>
-                {HOUR_OPTIONS.map((h) => (
-                  <Pressable
-                    key={h}
-                    style={[styles.chip, reminder.hour === h && styles.chipActive]}
-                    onPress={() => void handleHourSelect(h)}
-                  >
-                    <AppText
-                      style={[
-                        styles.chipText,
-                        reminder.hour === h && styles.chipTextActive,
-                      ]}
-                    >
-                      {pad(h)}
-                    </AppText>
-                  </Pressable>
-                ))}
-              </View>
-
-              {/* Minute chips */}
-              <AppText style={styles.chipGroupLabel}>Minute</AppText>
-              <View style={styles.chips}>
-                {MINUTE_OPTIONS.map((m) => (
-                  <Pressable
-                    key={m}
-                    style={[styles.chip, reminder.minute === m && styles.chipActive]}
-                    onPress={() => void handleMinuteSelect(m)}
-                  >
-                    <AppText
-                      style={[
-                        styles.chipText,
-                        reminder.minute === m && styles.chipTextActive,
-                      ]}
-                    >
-                      :{pad(m)}
-                    </AppText>
-                  </Pressable>
-                ))}
-              </View>
-            </View>
-          </>
-        )}
-      </Card>
-
-      {/* ── Badges ──────────────────────────────────────────────────────────── */}
+      {/* ── Badges & Stats ──────────────────────────────────────────────────── */}
       <SectionLabel text="ACHIEVEMENTS" />
       <Card>
         <Pressable
@@ -349,6 +202,18 @@ export default function ProfileScreen() {
           <View style={styles.rowText}>
             <AppText style={styles.rowTitle}>Badges</AppText>
             <AppText style={styles.rowSub}>View earned and locked streak badges</AppText>
+          </View>
+          <ChevronRight size={16} color={theme.colors.textFaint} strokeWidth={1.75} />
+        </Pressable>
+        <Divider />
+        <Pressable
+          style={styles.row}
+          onPress={() => router.push("/(app)/stats")}
+        >
+          <BarChart3 size={18} color={theme.colors.success} strokeWidth={1.75} />
+          <View style={styles.rowText}>
+            <AppText style={styles.rowTitle}>Stats</AppText>
+            <AppText style={styles.rowSub}>Consistency, insights, and monthly bars</AppText>
           </View>
           <ChevronRight size={16} color={theme.colors.textFaint} strokeWidth={1.75} />
         </Pressable>
@@ -399,7 +264,7 @@ function Divider() {
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
-const { colors, fonts, fontSize, spacing, radius } = theme;
+const { colors, fonts, fontSize, radius } = theme;
 
 const styles = StyleSheet.create({
   root: {
@@ -411,10 +276,26 @@ const styles = StyleSheet.create({
     paddingTop: 16,
   },
 
+  // Top action row
+  topRow: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+  },
+  calendarBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.full,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
   // Avatar
   avatarSection: {
     alignItems: "center",
-    paddingTop: 16,
+    paddingTop: 4,
     paddingBottom: 28,
     gap: 6,
   },
@@ -498,58 +379,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.body,
     fontSize: fontSize.captionLg,
     color: colors.textMuted,
-  },
-
-  // Time picker
-  timeSection: {
-    paddingHorizontal: 16,
-    paddingBottom: 14,
-    paddingTop: 10,
-    gap: 8,
-  },
-  timeLabelRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    marginBottom: 4,
-  },
-  timeLabelText: {
-    fontFamily: fonts.heading,
-    fontSize: 22,
-    color: colors.text,
-  },
-  chipGroupLabel: {
-    fontFamily: fonts.bodySemiBold,
-    fontSize: 11,
-    color: colors.textFaint,
-    letterSpacing: 0.8,
-    marginTop: 4,
-  },
-  chips: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-    marginTop: 4,
-  },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: spacing.md,
-    backgroundColor: colors.surfaceRaised,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  chipActive: {
-    backgroundColor: colors.accentSoft,
-    borderColor: colors.accent,
-  },
-  chipText: {
-    fontFamily: fonts.bodyMedium,
-    fontSize: fontSize.captionLg,
-    color: colors.textMuted,
-  },
-  chipTextActive: {
-    color: colors.accent,
   },
 
   // Sign out

@@ -14,10 +14,17 @@ export const colors = {
   accentSoft: "rgba(255, 122, 26, 0.14)",
   accentGlow: "rgba(255, 122, 26, 0.35)",
 
-  success: "#3DDC97",
-  danger:  "#FF5C5C",
-  rest:    "#7C8CFF",
-  grace:   "#FFB020",
+  success:     "#3DDC97",
+  successSoft: "rgba(61, 220, 151, 0.14)",
+  successLine: "rgba(61, 220, 151, 0.35)",
+  danger:      "#FF5C5C",
+  missed:      "#D96B6B",
+  missedSoft:  "rgba(217, 107, 107, 0.14)",
+  missedLine:  "rgba(217, 107, 107, 0.35)",
+  rest:        "#7C8CFF",
+  grace:       "#FFB020",
+  graceSoft:   "rgba(255, 176, 32, 0.14)",
+  graceLine:   "rgba(255, 176, 32, 0.55)",
 
   // Badge tier colors (distinct from green, ember, and amber)
   badgeBronze:   "#B08463",

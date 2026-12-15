@@ -34,6 +34,7 @@ import { AppText } from "../../src/components/AppText";
 import { api, ApiError } from "../../src/api/client";
 import { getCheckinPhoto, saveCheckinPhoto } from "../../src/lib/checkinStorage";
 import { queryKeys } from "../../src/lib/queryClient";
+import { FirstCheckinReminderCard } from "../../src/reminders/FirstCheckinReminderCard";
 import type { BadgesResponse, CheckinResult, GymSummary } from "../../src/types/api";
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
@@ -50,10 +51,10 @@ type Phase =
   | "error";
 
 interface ApiCheckinError {
-  code:         string;
-  message:      string;
-  distanceM?:   number;
-  radiusM?:     number;
+  code: string;
+  message: string;
+  distanceM?: number;
+  radiusM?: number;
   canAskAgain?: boolean;
 }
 
@@ -69,7 +70,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, timeoutCode: string): P
     const timer = setTimeout(() => reject(new Error(timeoutCode)), ms);
     promise.then(
       (value) => { clearTimeout(timer); resolve(value); },
-      (err)   => { clearTimeout(timer); reject(err); },
+      (err) => { clearTimeout(timer); reject(err); },
     );
   });
 }
@@ -222,9 +223,9 @@ export default function CheckinScreen() {
 
     try {
       const photo = await cameraRef.current.takePictureAsync({
-        quality:        0.85,
+        quality: 0.85,
         skipProcessing: false,
-        exif:           false,
+        exif: false,
       });
       if (!photo?.uri) throw new Error("Camera returned no photo");
       setPhotoUri(photo.uri);
@@ -264,7 +265,7 @@ export default function CheckinScreen() {
     } catch (err) {
       console.warn("[checkin] location permission error:", String(err));
       setApiError({
-        code:    "LOCATION_UNAVAILABLE",
+        code: "LOCATION_UNAVAILABLE",
         message: "Could not check location permission. Please try again.",
       });
       setPhase("error");
@@ -273,9 +274,9 @@ export default function CheckinScreen() {
 
     if (!perm.granted) {
       setApiError({
-        code:        "LOCATION_DENIED",
+        code: "LOCATION_DENIED",
         canAskAgain: perm.canAskAgain,
-        message:     perm.canAskAgain
+        message: perm.canAskAgain
           ? "Location permission is required to check in. Tap Allow Location to continue."
           : "Location access is blocked. Open Settings, allow Location for Forge, and return here.",
       });
@@ -296,7 +297,7 @@ export default function CheckinScreen() {
       }
       if (!enabled) {
         setApiError({
-          code:    "LOCATION_SERVICES_OFF",
+          code: "LOCATION_SERVICES_OFF",
           message: "Location (GPS) is turned off. Turn on Location Services and tap Try Again.",
         });
         setPhase("error");
@@ -321,12 +322,12 @@ export default function CheckinScreen() {
       console.warn("[checkin] getCurrentPositionAsync error:", msg);
       if (msg === "GPS_TIMEOUT") {
         setApiError({
-          code:    "LOCATION_TIMEOUT",
+          code: "LOCATION_TIMEOUT",
           message: "GPS took too long to lock. Move near a window or open area and tap Try Again.",
         });
       } else {
         setApiError({
-          code:    "LOCATION_UNAVAILABLE",
+          code: "LOCATION_UNAVAILABLE",
           message: "Could not get your location. Make sure Location Services are on and try again.",
         });
       }
@@ -352,7 +353,7 @@ export default function CheckinScreen() {
         distanceM: number;
         currentStreak: number;
         justReachedMilestone: number | null;
-        newBadges?:           number[];
+        newBadges?: number[];
       }>(
         "/api/v1/checkins",
         {
@@ -375,12 +376,14 @@ export default function CheckinScreen() {
       await saveCheckinPhoto(date, destPath);
 
       // Delete temp cache file
-      try { await FileSystem.deleteAsync(activePhotoUri, { idempotent: true }); } catch {}
+      try { await FileSystem.deleteAsync(activePhotoUri, { idempotent: true }); } catch { }
 
-      // Refresh cached summary, history, and badges
+      // Refresh cached summary, history, badges, and stats
       void queryClient.invalidateQueries({ queryKey: queryKeys.summary });
       void queryClient.invalidateQueries({ queryKey: queryKeys.checkinsRoot });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.historyRoot });
       void queryClient.invalidateQueries({ queryKey: queryKeys.badges });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
 
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
@@ -393,7 +396,7 @@ export default function CheckinScreen() {
           router.replace({
             pathname: "/(app)/milestone",
             params: {
-              n:      String(highest),
+              n: String(highest),
               ...(tier ? { tier } : {}),
               unseen: result.newBadges.join(","),
             },
@@ -419,7 +422,9 @@ export default function CheckinScreen() {
       if (err instanceof ApiError && err.status === 409 && err.code === "ALREADY_CHECKED_IN") {
         console.warn("[checkin] 409 ALREADY_CHECKED_IN — treating as success and refetching summary");
         void queryClient.invalidateQueries({ queryKey: queryKeys.checkinsRoot });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.historyRoot });
         void queryClient.invalidateQueries({ queryKey: queryKeys.badges });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
 
         let freshSummary: GymSummary | null = null;
         try {
@@ -451,7 +456,7 @@ export default function CheckinScreen() {
           } catch { }
         }
 
-        try { await FileSystem.deleteAsync(activePhotoUri, { idempotent: true }); } catch {}
+        try { await FileSystem.deleteAsync(activePhotoUri, { idempotent: true }); } catch { }
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         setPhase("success");
         return;
@@ -600,6 +605,7 @@ export default function CheckinScreen() {
         <AppText variant="body" color={theme.colors.textMuted} style={styles.centeredText}>
           {checkinDate ?? "Great work today."}
         </AppText>
+        <FirstCheckinReminderCard />
         <Pressable style={styles.doneBtn} onPress={() => router.replace("/(app)/")}>
           <AppText variant="bodySemiBold" color={theme.colors.accent}>Done</AppText>
         </Pressable>
@@ -635,8 +641,8 @@ function ErrorCard({
   onRetry,
   onRetake,
 }: {
-  error:     ApiCheckinError;
-  onRetry:   () => void;
+  error: ApiCheckinError;
+  onRetry: () => void;
   onRetake?: () => void;
 }) {
   const icon = error.code === "TOO_FAR_FROM_GYM" ? (
@@ -726,16 +732,16 @@ function ErrorCard({
 
 function errorTitle(code: string): string {
   switch (code) {
-    case "GYM_LOCATION_NOT_SET":  return "Gym Not Set";
-    case "REST_DAY":              return "Rest Day";
-    case "ALREADY_CHECKED_IN":    return "Already Done";
-    case "LOW_GPS_ACCURACY":      return "Weak GPS";
-    case "TOO_FAR_FROM_GYM":      return "Too Far Away";
-    case "MOCKED_LOCATION":       return "Fake GPS";
-    case "LOCATION_DENIED":       return "No Location";
+    case "GYM_LOCATION_NOT_SET": return "Gym Not Set";
+    case "REST_DAY": return "Rest Day";
+    case "ALREADY_CHECKED_IN": return "Already Done";
+    case "LOW_GPS_ACCURACY": return "Weak GPS";
+    case "TOO_FAR_FROM_GYM": return "Too Far Away";
+    case "MOCKED_LOCATION": return "Fake GPS";
+    case "LOCATION_DENIED": return "No Location";
     case "LOCATION_SERVICES_OFF": return "GPS Is Off";
-    case "LOCATION_TIMEOUT":      return "GPS Timed Out";
-    default:                      return "Check-In Failed";
+    case "LOCATION_TIMEOUT": return "GPS Timed Out";
+    default: return "Check-In Failed";
   }
 }
 
@@ -754,11 +760,11 @@ const styles = StyleSheet.create({
     padding: 8,
   },
   permContent: {
-    flex:              1,
+    flex: 1,
     paddingHorizontal: theme.screenPadding,
-    alignItems:        "center",
-    justifyContent:    "center",
-    gap:               16,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 16,
   },
   permIcon: {
     width: 80,
@@ -771,7 +777,7 @@ const styles = StyleSheet.create({
   },
   permEmoji: {
     fontSize: 36,
-    color:    theme.colors.text,
+    color: theme.colors.text,
   },
   permTitle: {
     fontSize: 28,
@@ -792,7 +798,7 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.accent,
   },
   permSecondaryBtn: {
-    paddingVertical:   8,
+    paddingVertical: 8,
     paddingHorizontal: 16,
   },
   cameraRoot: {
@@ -800,15 +806,15 @@ const styles = StyleSheet.create({
     backgroundColor: "#000",
   },
   cameraTop: {
-    position:          "absolute",
-    top:               0,
-    left:              0,
-    right:             0,
-    paddingTop:        52,
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    paddingTop: 52,
     paddingHorizontal: 20,
-    flexDirection:     "row",
-    justifyContent:    "space-between",
-    zIndex:            10,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    zIndex: 10,
   },
   iconBtn: {
     width: 44,
@@ -819,13 +825,13 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   cameraBottom: {
-    position:      "absolute",
-    bottom:        0,
-    left:          0,
-    right:         0,
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
     paddingBottom: 48,
-    alignItems:    "center",
-    gap:           20,
+    alignItems: "center",
+    gap: 20,
   },
   cameraHint: {
     textAlign: "center",
@@ -859,15 +865,15 @@ const styles = StyleSheet.create({
     height: SCREEN_H,
   },
   previewOverlay: {
-    position:          "absolute",
-    bottom:            0,
-    left:              0,
-    right:             0,
-    paddingBottom:     48,
-    paddingTop:        24,
+    position: "absolute",
+    bottom: 0,
+    left: 0,
+    right: 0,
+    paddingBottom: 48,
+    paddingTop: 24,
     paddingHorizontal: 24,
-    backgroundColor:   "rgba(0,0,0,0.65)",
-    gap:               16,
+    backgroundColor: "rgba(0,0,0,0.65)",
+    gap: 16,
   },
   previewLabel: {
     fontSize: 18,
@@ -878,34 +884,34 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   previewBtnSecondary: {
-    flex:            1,
-    flexDirection:   "row",
-    gap:             8,
+    flex: 1,
+    flexDirection: "row",
+    gap: 8,
     paddingVertical: 14,
-    borderRadius:    theme.radius.lg,
+    borderRadius: theme.radius.lg,
     backgroundColor: theme.colors.surfaceRaised,
-    borderWidth:     1,
-    borderColor:     theme.colors.border,
-    alignItems:      "center",
-    justifyContent:  "center",
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    alignItems: "center",
+    justifyContent: "center",
   },
   previewBtnPrimary: {
-    flex:            1,
-    flexDirection:   "row",
-    gap:             8,
+    flex: 1,
+    flexDirection: "row",
+    gap: 8,
     paddingVertical: 14,
-    borderRadius:    theme.radius.lg,
+    borderRadius: theme.radius.lg,
     backgroundColor: theme.colors.accent,
-    alignItems:      "center",
-    justifyContent:  "center",
+    alignItems: "center",
+    justifyContent: "center",
   },
   centeredRoot: {
-    flex:              1,
-    backgroundColor:   theme.colors.background,
-    alignItems:        "center",
-    justifyContent:    "center",
+    flex: 1,
+    backgroundColor: theme.colors.background,
+    alignItems: "center",
+    justifyContent: "center",
     paddingHorizontal: theme.screenPadding,
-    gap:               16,
+    gap: 16,
   },
   centeredText: {
     textAlign: "center",
@@ -923,7 +929,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   successTitle: {
-    fontSize:  28,
+    fontSize: 28,
     textAlign: "center",
     marginTop: 8,
   },
@@ -937,8 +943,8 @@ const styles = StyleSheet.create({
     borderColor: theme.colors.accent,
   },
   errorCard: {
-    width:      "100%",
-    gap:        12,
+    width: "100%",
+    gap: 12,
     alignItems: "center",
   },
   errorIconBox: {
