@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { verifyJwt } from "../lib/jwt";
 import { db } from "../db/client";
+import { withDbRetry } from "../db/retry";
 import { users } from "../db/schema";
 import type { User } from "../db/schema";
 import { eq } from "drizzle-orm";
@@ -34,10 +35,20 @@ export async function requireAuth(
 
   const token = header.slice(7);
 
+  let payload: ReturnType<typeof verifyJwt>;
   try {
-    const payload = verifyJwt(token);
+    payload = verifyJwt(token);
+  } catch {
+    res.status(401).json({
+      error: { code: "UNAUTHORIZED", message: "Invalid or expired token" },
+    });
+    return;
+  }
 
-    const result = await db.select().from(users).where(eq(users.id, payload.sub));
+  try {
+    const result = await withDbRetry(() =>
+      db.select().from(users).where(eq(users.id, payload.sub)),
+    );
     const user = result[0];
 
     if (!user) {
@@ -49,10 +60,8 @@ export async function requireAuth(
 
     req.user = user;
     next();
-  } catch {
-    res.status(401).json({
-      error: { code: "UNAUTHORIZED", message: "Invalid or expired token" },
-    });
+  } catch (err) {
+    next(err);
   }
 }
 

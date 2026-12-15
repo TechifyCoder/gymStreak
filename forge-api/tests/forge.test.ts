@@ -41,8 +41,17 @@ const mocks = vi.hoisted(() => {
   const mockInsertReturning = vi.fn();
   const mockVerifyIdToken  = vi.fn();
   const mockGetPayload     = vi.fn();
+  const mockPoolQuery      = vi.fn();
 
-  return { MOCK_USER, MOCK_HABIT, mockWhere, mockInsertReturning, mockVerifyIdToken, mockGetPayload };
+  return {
+    MOCK_USER,
+    MOCK_HABIT,
+    mockWhere,
+    mockInsertReturning,
+    mockVerifyIdToken,
+    mockGetPayload,
+    mockPoolQuery,
+  };
 });
 
 // ─── Mock: DB client ──────────────────────────────────────────────────────────
@@ -68,6 +77,11 @@ vi.mock("../src/db/client", () => {
   };
 
   return {
+    pool: {
+      query: mocks.mockPoolQuery,
+      on:    vi.fn(),
+      end:   vi.fn().mockResolvedValue(undefined),
+    },
     db: {
       insert: vi.fn(() => ({ values: vi.fn(() => makeValuesMock()) })),
       select: vi.fn(() => ({
@@ -111,11 +125,42 @@ function setupDefaultGoogleMock() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe("GET /health", () => {
-  it("returns ok:true with a timestamp", async () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("returns ok:true with a timestamp without querying the DB", async () => {
     const res = await request(app).get("/health");
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
     expect(typeof res.body.time).toBe("string");
+    expect(mocks.mockPoolQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /health/db", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("runs select 1 and returns ok:true with dbMs", async () => {
+    mocks.mockPoolQuery.mockResolvedValueOnce({ rows: [{ "?column?": 1 }] });
+
+    const res = await request(app).get("/health/db");
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(typeof res.body.dbMs).toBe("number");
+    expect(res.body.dbMs).toBeGreaterThanOrEqual(0);
+    expect(mocks.mockPoolQuery).toHaveBeenCalledWith("select 1");
+  });
+
+  it("returns 500 when DB query fails with a non-retryable error", async () => {
+    mocks.mockPoolQuery.mockRejectedValueOnce(new Error("permission denied"));
+
+    const res = await request(app).get("/health/db");
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe("INTERNAL_ERROR");
+    expect(mocks.mockPoolQuery).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -244,6 +289,19 @@ describe("GET /api/v1/me", () => {
 
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe("UNAUTHORIZED");
+  });
+
+  it("valid token when DB lookup fails: returns 500 instead of 401", async () => {
+    mocks.mockWhere.mockRejectedValueOnce(new Error('relation "users" does not exist'));
+
+    const token = signJwt({ sub: mocks.MOCK_USER.id });
+
+    const res = await request(app)
+      .get("/api/v1/me")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe("INTERNAL_ERROR");
   });
 });
 

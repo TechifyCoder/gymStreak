@@ -1,6 +1,7 @@
 import { OAuth2Client } from "google-auth-library";
 import { eq } from "drizzle-orm";
 import { db } from "../db/client";
+import { withDbRetry } from "../db/retry";
 import { users, habits } from "../db/schema";
 import type { User } from "../db/schema";
 import { env } from "../config/env";
@@ -87,10 +88,12 @@ export async function upsertUser(profile: GoogleProfile): Promise<User> {
   }
 
   // Create default gym habit only if the user has no habits yet
-  const existing = await db
-    .select({ id: habits.id })
-    .from(habits)
-    .where(eq(habits.userId, user.id));
+  const existing = await withDbRetry(() =>
+    db
+      .select({ id: habits.id })
+      .from(habits)
+      .where(eq(habits.userId, user.id)),
+  );
 
   if (existing.length === 0) {
     await db.insert(habits).values({

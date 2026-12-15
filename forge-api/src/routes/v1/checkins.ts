@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { eq, and, gte, lte } from "drizzle-orm";
 import { db } from "../../db/client";
+import { withDbRetry } from "../../db/retry";
 import { habits, checkins } from "../../db/schema";
 import { requireAuth } from "../../middleware/auth";
 import { AppError } from "../../middleware/errorHandler";
@@ -40,10 +41,12 @@ router.post(
       const { lat, lng, accuracyM } = parsed.data;
 
       // Load gym habit
-      const habitRows = await db
-        .select()
-        .from(habits)
-        .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym")));
+      const habitRows = await withDbRetry(() =>
+        db
+          .select()
+          .from(habits)
+          .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym"))),
+      );
       const habit = habitRows[0];
       if (!habit) {
         throw new AppError(404, "HABIT_NOT_FOUND", "Gym habit not found");
@@ -129,16 +132,18 @@ router.post(
         }
 
         // Compute streak including today's new check-in for milestone detection
-        const allRows = await db
-          .select({ checkinDate: checkins.checkinDate })
-          .from(checkins)
-          .where(
-            and(
-              eq(checkins.userId, user.id),
-              eq(checkins.habitId, habit.id),
-              eq(checkins.valid, true),
+        const allRows = await withDbRetry(() =>
+          db
+            .select({ checkinDate: checkins.checkinDate })
+            .from(checkins)
+            .where(
+              and(
+                eq(checkins.userId, user.id),
+                eq(checkins.habitId, habit.id),
+                eq(checkins.valid, true),
+              ),
             ),
-          );
+        );
         const allDates = allRows.map((r) => r.checkinDate);
         const streak = computeStreak(allDates, today, habit.offWeekdays as number[]);
 
@@ -200,27 +205,31 @@ router.get(
       }
 
       // Find gym habit id
-      const habitRows = await db
-        .select({ id: habits.id })
-        .from(habits)
-        .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym")));
+      const habitRows = await withDbRetry(() =>
+        db
+          .select({ id: habits.id })
+          .from(habits)
+          .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym"))),
+      );
       const habit = habitRows[0];
       if (!habit) {
         res.json({ checkins: [] });
         return;
       }
 
-      const rows = await db
-        .select()
-        .from(checkins)
-        .where(
-          and(
-            eq(checkins.userId,  user.id),
-            eq(checkins.habitId, habit.id),
-            gte(checkins.checkinDate, from),
-            lte(checkins.checkinDate, to),
+      const rows = await withDbRetry(() =>
+        db
+          .select()
+          .from(checkins)
+          .where(
+            and(
+              eq(checkins.userId,  user.id),
+              eq(checkins.habitId, habit.id),
+              gte(checkins.checkinDate, from),
+              lte(checkins.checkinDate, to),
+            ),
           ),
-        );
+      );
 
       res.json({
         checkins: rows.map((c) => ({

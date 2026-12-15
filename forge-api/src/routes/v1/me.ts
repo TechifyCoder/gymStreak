@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from "express";
 import { eq } from "drizzle-orm";
 import { requireAuth } from "../../middleware/auth";
 import { db } from "../../db/client";
+import { withDbRetry } from "../../db/retry";
 import { habits } from "../../db/schema";
 
 const router = Router();
@@ -15,10 +16,12 @@ router.get(
       // requireAuth guarantees req.user is set
       const user = req.user!;
 
-      const userHabits = await db
-        .select()
-        .from(habits)
-        .where(eq(habits.userId, user.id));
+      const userHabits = await withDbRetry(() =>
+        db
+          .select()
+          .from(habits)
+          .where(eq(habits.userId, user.id)),
+      );
 
       res.json({
         user: {

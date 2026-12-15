@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { db } from "../../db/client";
+import { withDbRetry } from "../../db/retry";
 import { habits, checkins } from "../../db/schema";
 import { requireAuth } from "../../middleware/auth";
 import { AppError } from "../../middleware/errorHandler";
@@ -21,10 +22,12 @@ router.get(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = req.user!;
-      const rows = await db
-        .select()
-        .from(habits)
-        .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym")));
+      const rows = await withDbRetry(() =>
+        db
+          .select()
+          .from(habits)
+          .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym"))),
+      );
 
       const habit = rows[0];
       if (!habit) {
@@ -109,26 +112,30 @@ router.get(
       const user = req.user!;
 
       // Load gym habit
-      const habitRows = await db
-        .select()
-        .from(habits)
-        .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym")));
+      const habitRows = await withDbRetry(() =>
+        db
+          .select()
+          .from(habits)
+          .where(and(eq(habits.userId, user.id), eq(habits.slug, "gym"))),
+      );
       const habit = habitRows[0];
       if (!habit) {
         throw new AppError(404, "HABIT_NOT_FOUND", "Gym habit not found");
       }
 
       // Load all checkin dates
-      const allCheckins = await db
-        .select({ checkinDate: checkins.checkinDate })
-        .from(checkins)
-        .where(
-          and(
-            eq(checkins.userId, user.id),
-            eq(checkins.habitId, habit.id),
-            eq(checkins.valid, true),
+      const allCheckins = await withDbRetry(() =>
+        db
+          .select({ checkinDate: checkins.checkinDate })
+          .from(checkins)
+          .where(
+            and(
+              eq(checkins.userId, user.id),
+              eq(checkins.habitId, habit.id),
+              eq(checkins.valid, true),
+            ),
           ),
-        );
+      );
       const checkinDates = allCheckins.map((c) => c.checkinDate);
 
       // Compute streak
