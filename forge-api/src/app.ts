@@ -10,6 +10,7 @@ import authRouter from "./routes/v1/auth";
 import meRouter from "./routes/v1/me";
 import habitsRouter from "./routes/v1/habits";
 import checkinsRouter from "./routes/v1/checkins";
+import studyRouter from "./routes/v1/study";
 
 const app = express();
 
@@ -81,6 +82,9 @@ app.use("/api/v1/habits", habitsRouter);
 
 // Check-ins
 app.use("/api/v1/checkins", checkinsRouter);
+
+// Study mode
+app.use("/api/v1/study", studyRouter);
 
 // ─── 404 catch-all ───────────────────────────────────────────────────────────
 app.use((_req, res) => {

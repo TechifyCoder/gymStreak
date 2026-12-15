@@ -1,8 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client";
 import { withDbRetry } from "../db/retry";
-import { badges, checkins, habits } from "../db/schema";
+import { badges, checkins, habits, studySessions } from "../db/schema";
 import { MILESTONES, getBadgeTier, type BadgeTier } from "../config/streak";
+import { STUDY_DAILY_GOAL_SECONDS } from "../config/study";
 import { todayInKolkata } from "../lib/date";
 import { logger } from "../lib/logger";
 import { computeStreak, type StreakResult } from "../lib/streak";
@@ -26,6 +27,7 @@ async function loadStreakForHabit(
   userId: string,
   habitId: string,
   offWeekdays?: number[],
+  habitSlug: "gym" | "study" = "gym",
 ): Promise<StreakResult> {
   let effectiveOffWeekdays = offWeekdays;
   if (!effectiveOffWeekdays) {
@@ -35,28 +37,49 @@ async function loadStreakForHabit(
         .from(habits)
         .where(and(eq(habits.id, habitId), eq(habits.userId, userId))),
     );
-    effectiveOffWeekdays = (habitRows[0]?.offWeekdays as number[] | undefined) ?? [0];
+    effectiveOffWeekdays =
+      (habitRows[0]?.offWeekdays as number[] | undefined) ?? (habitSlug === "study" ? [] : [0]);
   }
 
-  const checkinRows = await withDbRetry(() =>
-    db
-      .select({ checkinDate: checkins.checkinDate })
-      .from(checkins)
-      .where(
-        and(
-          eq(checkins.userId, userId),
-          eq(checkins.habitId, habitId),
-          eq(checkins.valid, true),
+  let doneDates: string[];
+  if (habitSlug === "study") {
+    const sessionRows = await withDbRetry(() =>
+      db
+        .select({
+          dayIst:          studySessions.dayIst,
+          verifiedSeconds: studySessions.verifiedSeconds,
+        })
+        .from(studySessions)
+        .where(eq(studySessions.userId, userId)),
+    );
+    const totals = new Map<string, number>();
+    for (const r of sessionRows) {
+      totals.set(r.dayIst, (totals.get(r.dayIst) ?? 0) + r.verifiedSeconds);
+    }
+    doneDates = [];
+    for (const [day, sum] of totals.entries()) {
+      if (sum >= STUDY_DAILY_GOAL_SECONDS) doneDates.push(day);
+    }
+    doneDates.sort();
+  } else {
+    const checkinRows = await withDbRetry(() =>
+      db
+        .select({ checkinDate: checkins.checkinDate })
+        .from(checkins)
+        .where(
+          and(
+            eq(checkins.userId, userId),
+            eq(checkins.habitId, habitId),
+            eq(checkins.valid, true),
+            eq(checkins.status, "completed"),
+          ),
         ),
-      ),
-  );
+    );
+    doneDates = checkinRows.map((r) => r.checkinDate);
+  }
 
   const today = todayInKolkata();
-  return computeStreak(
-    checkinRows.map((r) => r.checkinDate),
-    today,
-    effectiveOffWeekdays,
-  );
+  return computeStreak(doneDates, today, effectiveOffWeekdays);
 }
 
 /**
@@ -71,8 +94,9 @@ export async function awardBadges(
   userId: string,
   habitId: string,
   precomputedStreak?: StreakResult,
+  habitSlug: "gym" | "study" = "gym",
 ): Promise<number[]> {
-  const streak = precomputedStreak ?? (await loadStreakForHabit(userId, habitId));
+  const streak = precomputedStreak ?? (await loadStreakForHabit(userId, habitId, undefined, habitSlug));
 
   const eligible = MILESTONES.filter(
     (m) => m <= streak.bestStreak && streak.milestoneDates[m] !== undefined,

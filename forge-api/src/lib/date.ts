@@ -5,12 +5,55 @@
 
 const TZ = "Asia/Kolkata";
 
+let nowProvider: () => Date = () => new Date();
+
+/**
+ * Returns the canonical server clock timestamp.
+ * Tests can override this via setServerClockForTesting() instead of sleeping.
+ */
+export function serverNow(): Date {
+  return nowProvider();
+}
+
+/**
+ * Test-only hook to inject a deterministic server clock. Pass null to reset.
+ */
+export function setServerClockForTesting(fn: (() => Date) | null): void {
+  nowProvider = fn ?? (() => new Date());
+}
+
 /**
  * Returns today's date string in Asia/Kolkata timezone as "YYYY-MM-DD".
  * This is the canonical "today" for all business logic.
  */
 export function todayInKolkata(): string {
-  return dateStringInKolkata(new Date());
+  return dateStringInKolkata(serverNow());
+}
+
+/**
+ * Returns the hour (0..23) of a Date interpreted in Asia/Kolkata timezone.
+ * Handles ICU builds that emit hour "24" at midnight.
+ */
+export function hourInKolkata(date: Date): number {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: TZ,
+    hour:     "2-digit",
+    hour12:   false,
+  }).formatToParts(date);
+  const rawHour = Number(parts.find((p) => p.type === "hour")?.value ?? "0");
+  return rawHour % 24;
+}
+
+/**
+ * Adds a signed number of calendar days to a "YYYY-MM-DD" date string.
+ */
+export function addDaysToDateStr(dateStr: string, offsetDays: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number) as [number, number, number];
+  const dt = new Date(Date.UTC(y, m - 1, d + offsetDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(dt.getUTCDate()).padStart(2, "0");
+  return `${yy}-${mm}-${dd}`;
 }
 
 /**

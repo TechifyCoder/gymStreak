@@ -5,12 +5,18 @@ import { eq, and, asc, lte } from "drizzle-orm";
 import { db } from "../../db/client";
 import { withDbRetry } from "../../db/retry";
 import { habits, checkins } from "../../db/schema";
+import { MIN_STAY_MINUTES } from "../../config/checkin";
 import { GRACE_DAYS_PER_MONTH } from "../../config/streak";
 import { requireAuth } from "../../middleware/auth";
 import { AppError } from "../../middleware/errorHandler";
-import { todayInKolkata, weekdayOf } from "../../lib/date";
+import { serverNow, todayInKolkata, weekdayOf } from "../../lib/date";
 import { computeStreak, getDayStatuses, weekdayOfStr } from "../../lib/streak";
 import { getBadgesPayload } from "../../services/badges.service";
+import {
+  completeCheckin,
+  findActiveCheckinRow,
+  locationPayloadSchema,
+} from "../../services/checkin.service";
 import { computeStats } from "../../stats/computeStats";
 
 const router = Router();
@@ -126,7 +132,7 @@ router.get(
         throw new AppError(404, "HABIT_NOT_FOUND", "Gym habit not found");
       }
 
-      // Load all checkin dates
+      // Load all completed checkin dates (uncompleted 'started' rows never count)
       const allCheckins = await withDbRetry(() =>
         db
           .select({ checkinDate: checkins.checkinDate })
@@ -136,15 +142,29 @@ router.get(
               eq(checkins.userId, user.id),
               eq(checkins.habitId, habit.id),
               eq(checkins.valid, true),
+              eq(checkins.status, "completed"),
             ),
           ),
       );
       const checkinDates = allCheckins.map((c) => c.checkinDate);
 
       // Compute streak
+      const now = serverNow();
       const today = todayInKolkata();
       const offWeekdays = habit.offWeekdays as number[];
       const streak = computeStreak(checkinDates, today, offWeekdays);
+
+      // Active check-in status (today's row, or yesterday's 'started' row before 03:00 IST)
+      const activeRow = await findActiveCheckinRow(user.id, habit.id, now, today);
+      const todayStatus: "none" | "started" | "completed" = activeRow
+        ? activeRow.status
+        : "none";
+      const startedAtDate = activeRow
+        ? activeRow.startedAt ?? activeRow.checkedAt ?? activeRow.createdAt
+        : null;
+      const canCompleteAtDate = startedAtDate
+        ? new Date(startedAtDate.getTime() + MIN_STAY_MINUTES * 60_000)
+        : null;
 
       // Build week strip (Mon–Sun for the current week)
       const todayDate = parseLocalDate(today);
@@ -197,9 +217,37 @@ router.get(
         graceRemainingThisMonth: streak.graceRemainingThisMonth,
         graceAllowance:          streak.graceAllowance,
         todayMissOutcome:        streak.todayMissOutcome,
+        todayStatus,
+        startedAt:               startedAtDate ? startedAtDate.toISOString() : null,
+        canCompleteAt:           canCompleteAtDate ? canCompleteAtDate.toISOString() : null,
+        minStayMinutes:          MIN_STAY_MINUTES,
         hasLocation:             habit.locationLat !== null && habit.locationLng !== null,
         week,
       });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// ─── POST /api/v1/habits/gym/checkin/complete ────────────────────────────────
+
+router.post(
+  "/gym/checkin/complete",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.user!;
+      const parsed = locationPayloadSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          parsed.error.errors[0]?.message ?? "Invalid check-in location data",
+        );
+      }
+
+      const result = await completeCheckin(user.id, parsed.data);
+      res.status(result.statusCode).json(result.body);
     } catch (err) {
       next(err);
     }
@@ -250,7 +298,7 @@ router.get(
       const { start: monthStart, end: monthEnd } = monthBounds(month);
       const offWeekdays = habit.offWeekdays as number[];
 
-      // Single indexed query: all valid check-ins from first check-in up to monthEnd
+      // Single indexed query: all completed check-ins from first check-in up to monthEnd
       const rows = await withDbRetry(() =>
         db
           .select({
@@ -263,6 +311,7 @@ router.get(
               eq(checkins.userId, user.id),
               eq(checkins.habitId, habit.id),
               eq(checkins.valid, true),
+              eq(checkins.status, "completed"),
               lte(checkins.checkinDate, monthEnd),
             ),
           )
@@ -283,6 +332,7 @@ router.get(
                 eq(checkins.userId, user.id),
                 eq(checkins.habitId, habit.id),
                 eq(checkins.valid, true),
+                eq(checkins.status, "completed"),
               ),
             )
             .orderBy(asc(checkins.checkinDate))
@@ -403,7 +453,7 @@ router.get(
         throw new AppError(404, "HABIT_NOT_FOUND", "Gym habit not found");
       }
 
-      // Single indexed query for all valid check-ins of this habit
+      // Single indexed query for all completed check-ins of this habit
       const rows = await withDbRetry(() =>
         db
           .select({
@@ -416,6 +466,7 @@ router.get(
               eq(checkins.userId, user.id),
               eq(checkins.habitId, habit.id),
               eq(checkins.valid, true),
+              eq(checkins.status, "completed"),
             ),
           )
           .orderBy(asc(checkins.checkinDate)),

@@ -26,16 +26,55 @@ const state = vi.hoisted(() => {
     createdAt:   new Date("2026-01-01T00:00:00.000Z"),
   };
 
-  let checkinDates: string[] = [];
+  let checkinRows: Array<{
+    id: string;
+    userId: string;
+    habitId: string;
+    checkinDate: string;
+    checkedAt: Date;
+    distanceM: number;
+    accuracyM: number;
+    valid: boolean;
+    status: "started" | "completed";
+    startedAt: Date;
+    completedAt: Date | null;
+    startDistanceM: number | null;
+    endDistanceM: number | null;
+    startAccuracyM: number | null;
+    endAccuracyM: number | null;
+    flags: Record<string, number>;
+    createdAt: Date;
+  }> = [];
   let badgeRows: Array<{ userId: string; habitId: string; milestone: number; earnedDate: string }> = [];
   let throwOnBadgeInsert = false;
   let todayMock = "2026-03-18";
 
+  const makeRow = (d: string, status: "started" | "completed" = "completed") => ({
+    id: `checkin-${d}`,
+    userId: MOCK_USER.id,
+    habitId: MOCK_HABIT.id,
+    checkinDate: d,
+    checkedAt: new Date(`${d}T06:00:00.000Z`),
+    distanceM: 10,
+    accuracyM: 10,
+    valid: true,
+    status,
+    startedAt: new Date(`${d}T06:00:00.000Z`),
+    completedAt: status === "completed" ? new Date(`${d}T06:25:00.000Z`) : null,
+    startDistanceM: 10,
+    endDistanceM: status === "completed" ? 10 : null,
+    startAccuracyM: 10,
+    endAccuracyM: status === "completed" ? 10 : null,
+    flags: {},
+    createdAt: new Date(`${d}T06:00:00.000Z`),
+  });
+
   return {
     MOCK_USER,
     MOCK_HABIT,
-    getCheckinDates: () => checkinDates,
-    setCheckinDates: (dates: string[]) => { checkinDates = [...dates]; },
+    getCheckinRows: () => checkinRows,
+    setCheckinRows: (rows: typeof checkinRows) => { checkinRows = [...rows]; },
+    setCheckinDates: (dates: string[]) => { checkinRows = dates.map((d) => makeRow(d, "completed")); },
     getBadgeRows: () => badgeRows,
     setBadgeRows: (rows: Array<{ userId: string; habitId: string; milestone: number; earnedDate: string }>) => {
       badgeRows = [...rows];
@@ -61,6 +100,26 @@ vi.mock("../src/lib/date", async () => {
 
 vi.mock("../src/db/client", async () => {
   const { badges, checkins, habits, users } = await import("../src/db/schema");
+  const { PgDialect } = await import("drizzle-orm/pg-core");
+  const dialect = new PgDialect();
+
+  function filterCheckinsByCondition(cond: unknown) {
+    let rows = [...state.getCheckinRows()];
+    if (!cond) return rows;
+    const { sql, params } = dialect.sqlToQuery(cond as never);
+    // Match status = 'completed' when requested
+    const statusParamIdx = [...sql.matchAll(/"status"\s*=\s*\$(\d+)/g)];
+    for (const m of statusParamIdx) {
+      const val = params[Number(m[1]) - 1];
+      rows = rows.filter((r) => r.status === val);
+    }
+    const dateParamIdx = [...sql.matchAll(/"checkin_date"\s*=\s*\$(\d+)/g)];
+    for (const m of dateParamIdx) {
+      const val = params[Number(m[1]) - 1];
+      rows = rows.filter((r) => r.checkinDate === val);
+    }
+    return rows;
+  }
 
   return {
     pool: {
@@ -71,11 +130,11 @@ vi.mock("../src/db/client", async () => {
     db: {
       select: vi.fn(() => ({
         from: vi.fn((table: unknown) => ({
-          where: vi.fn(async () => {
+          where: vi.fn(async (cond: unknown) => {
             if (table === users) return [state.MOCK_USER];
             if (table === habits) return [state.MOCK_HABIT];
             if (table === checkins) {
-              return state.getCheckinDates().map((d) => ({ checkinDate: d }));
+              return filterCheckinsByCondition(cond);
             }
             if (table === badges) {
               return state.getBadgeRows().map((b) => ({
@@ -90,18 +149,43 @@ vi.mock("../src/db/client", async () => {
       insert: vi.fn((table: unknown) => ({
         values: vi.fn((vals: unknown) => {
           if (table === checkins) {
-            const v = vals as { checkinDate: string; distanceM: number; accuracyM: number; valid: boolean };
-            state.setCheckinDates([...state.getCheckinDates(), v.checkinDate]);
+            const v = vals as {
+              userId: string;
+              habitId: string;
+              checkinDate: string;
+              checkedAt: Date;
+              distanceM: number;
+              accuracyM: number | null;
+              valid: boolean;
+              status: "started" | "completed";
+              startedAt: Date;
+              completedAt: Date | null;
+              startDistanceM: number | null;
+              startAccuracyM: number | null;
+              flags: Record<string, number>;
+            };
+            const created = {
+              id: `checkin-${v.checkinDate}`,
+              userId: v.userId,
+              habitId: v.habitId,
+              checkinDate: v.checkinDate,
+              checkedAt: v.checkedAt,
+              distanceM: v.distanceM,
+              accuracyM: v.accuracyM ?? 0,
+              valid: v.valid,
+              status: v.status,
+              startedAt: v.startedAt,
+              completedAt: v.completedAt,
+              startDistanceM: v.startDistanceM,
+              endDistanceM: null,
+              startAccuracyM: v.startAccuracyM,
+              endAccuracyM: null,
+              flags: v.flags ?? {},
+              createdAt: v.startedAt,
+            };
+            state.setCheckinRows([...state.getCheckinRows(), created]);
             return {
-              returning: vi.fn(async () => [
-                {
-                  id: "checkin-1",
-                  checkinDate: v.checkinDate,
-                  distanceM: v.distanceM,
-                  accuracyM: v.accuracyM,
-                  valid: v.valid,
-                },
-              ]),
+              returning: vi.fn(async () => [created]),
             };
           }
 
@@ -145,6 +229,26 @@ vi.mock("../src/db/client", async () => {
           };
         }),
       })),
+      update: vi.fn((table: unknown) => ({
+        set: vi.fn((patch: Record<string, unknown>) => ({
+          where: vi.fn((cond: unknown) => ({
+            returning: vi.fn(async () => {
+              if (table !== checkins) return [];
+              const matching = filterCheckinsByCondition(cond);
+              if (matching.length === 0) return [];
+              const target = matching[0]!;
+              const updated = {
+                ...target,
+                ...(patch as Partial<typeof target>),
+              };
+              state.setCheckinRows(
+                state.getCheckinRows().map((r) => (r.id === target.id ? updated : r)),
+              );
+              return [updated];
+            }),
+          })),
+        })),
+      })),
     },
     closeDb: vi.fn().mockResolvedValue(undefined),
   };
@@ -154,6 +258,7 @@ vi.mock("../src/db/client", async () => {
 
 import app from "../src/app";
 import { signJwt } from "../src/lib/jwt";
+import { setServerClockForTesting } from "../src/lib/date";
 import { awardBadges } from "../src/services/badges.service";
 import { computeStreak } from "../src/lib/streak";
 import { MILESTONES } from "../src/config/streak";
@@ -331,25 +436,47 @@ describe("awardBadges & GET /api/v1/habits/gym/badges", () => {
     expect(rows[0]?.earnedDate).toBe("2026-03-09");
   });
 
-  it("POST /api/v1/checkins still returns 201 when awardBadges fails", async () => {
-    // 2026-03-16 Mon, 17 Tue -> today Wed 18 reaches 3
+  it("POST /api/v1/habits/gym/checkin/complete still returns 201 when awardBadges fails (and Start never awards)", async () => {
+    // 2026-03-16 Mon, 17 Tue -> today Wed 18 reaches 3 only on Complete
+    const startMs = new Date("2026-03-18T06:00:00.000Z").getTime(); // 11:30 IST
+    setServerClockForTesting(() => new Date(startMs));
     state.setTodayMock("2026-03-18");
     state.setCheckinDates(["2026-03-16", "2026-03-17"]);
     state.setThrowOnBadgeInsert(true);
 
-    const token = signJwt({ sub: state.MOCK_USER.id });
-    const res = await request(app)
-      .post("/api/v1/checkins")
-      .set("Authorization", `Bearer ${token}`)
-      .send({
-        lat: state.MOCK_HABIT.locationLat,
-        lng: state.MOCK_HABIT.locationLng,
-        accuracyM: 10,
-      });
+    try {
+      const token = signJwt({ sub: state.MOCK_USER.id });
+      const startRes = await request(app)
+        .post("/api/v1/checkins")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          lat: state.MOCK_HABIT.locationLat,
+          lng: state.MOCK_HABIT.locationLng,
+          accuracyM: 10,
+        });
 
-    expect(res.status).toBe(201);
-    expect(res.body.currentStreak).toBe(3);
-    expect(res.body.justReachedMilestone).toBe(3);
-    expect(res.body.newBadges).toEqual([]);
+      expect(startRes.status).toBe(201);
+      expect(startRes.body.status).toBe("started");
+      expect(state.getBadgeRows()).toHaveLength(0);
+
+      setServerClockForTesting(() => new Date(startMs + 20 * 60_000));
+      const completeRes = await request(app)
+        .post("/api/v1/habits/gym/checkin/complete")
+        .set("Authorization", `Bearer ${token}`)
+        .send({
+          latitude: state.MOCK_HABIT.locationLat,
+          longitude: state.MOCK_HABIT.locationLng,
+          accuracy: 10,
+          timestamp: startMs + 20 * 60_000,
+          mocked: false,
+        });
+
+      expect(completeRes.status).toBe(201);
+      expect(completeRes.body.currentStreak).toBe(3);
+      expect(completeRes.body.justReachedMilestone).toBe(3);
+      expect(completeRes.body.newBadges).toEqual([]);
+    } finally {
+      setServerClockForTesting(null);
+    }
   });
 });

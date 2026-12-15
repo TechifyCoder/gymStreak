@@ -15,6 +15,20 @@
       "when": 1797329370291,
       "tag": "0001_ancient_genesis",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797332080517,
+      "tag": "0002_burly_living_mummy",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797332566999,
+      "tag": "0003_vengeful_excalibur",
+      "breakpoints": true
     }
   ]
 }

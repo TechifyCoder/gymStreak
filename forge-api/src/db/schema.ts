@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, integer, doublePrecision, real, boolean, date, unique, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, integer, doublePrecision, real, boolean, date, jsonb, unique, index } from "drizzle-orm/pg-core";
 
 // Convenience alias: timestamptz = timestamp with time zone
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
@@ -46,21 +46,39 @@ export type NewHabit = typeof habits.$inferInsert;
 
 // ─── checkins ────────────────────────────────────────────────────────────────
 // checkin_date is the Asia/Kolkata calendar date (YYYY-MM-DD string from the server).
+// Midnight rule: a workout belongs to the IST date of its start; completing a
+// started workout from yesterday is allowed until 03:00 IST.
+
+export type CheckinStatus = "started" | "completed";
+
+export interface CheckinFlags {
+  rejectedMock?:        number;
+  rejectedLowAccuracy?: number;
+  [key: string]: number | boolean | string | undefined;
+}
 
 export const checkins = pgTable(
   "checkins",
   {
-    id:          uuid("id").primaryKey().default(sql`gen_random_uuid()`),
-    userId:      uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
-    habitId:     uuid("habit_id").notNull().references(() => habits.id, { onDelete: "cascade" }),
-    checkinDate: date("checkin_date").notNull(),
-    checkedAt:   timestamptz("checked_at").notNull().default(sql`now()`),
-    lat:         doublePrecision("lat"),
-    lng:         doublePrecision("lng"),
-    accuracyM:   real("accuracy_m"),
-    distanceM:   real("distance_m"),
-    valid:       boolean("valid").notNull().default(true),
-    createdAt:   timestamptz("created_at").notNull().default(sql`now()`),
+    id:             uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    userId:         uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    habitId:        uuid("habit_id").notNull().references(() => habits.id, { onDelete: "cascade" }),
+    checkinDate:    date("checkin_date").notNull(),
+    checkedAt:      timestamptz("checked_at").notNull().default(sql`now()`),
+    lat:            doublePrecision("lat"),
+    lng:            doublePrecision("lng"),
+    accuracyM:      real("accuracy_m"),
+    distanceM:      real("distance_m"),
+    valid:          boolean("valid").notNull().default(true),
+    status:         text("status").$type<CheckinStatus>().notNull().default("completed"),
+    startedAt:      timestamptz("started_at"),
+    completedAt:    timestamptz("completed_at"),
+    startDistanceM: real("start_distance_m"),
+    endDistanceM:   real("end_distance_m"),
+    startAccuracyM: real("start_accuracy_m"),
+    endAccuracyM:   real("end_accuracy_m"),
+    flags:          jsonb("flags").$type<CheckinFlags>().notNull().default(sql`'{}'::jsonb`),
+    createdAt:      timestamptz("created_at").notNull().default(sql`now()`),
   },
   (table) => [
     unique("checkins_user_habit_date_unique").on(table.userId, table.habitId, table.checkinDate),
@@ -93,12 +111,45 @@ export const badges = pgTable(
 export type Badge = typeof badges.$inferSelect;
 export type NewBadge = typeof badges.$inferInsert;
 
+// ─── study_sessions ──────────────────────────────────────────────────────────
+// Client-generated UUID id guarantees idempotent uploads across retries.
+// day_ist is the Asia/Kolkata date of started_at (midnight sessions belong to start date).
+
+export interface StudySessionFlags {
+  lowFrames?:  boolean;
+  clockDrift?: boolean;
+  [key: string]: boolean | number | string | undefined;
+}
+
+export const studySessions = pgTable(
+  "study_sessions",
+  {
+    id:              uuid("id").primaryKey(),
+    userId:          uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    startedAt:       timestamptz("started_at").notNull(),
+    endedAt:         timestamptz("ended_at").notNull(),
+    dayIst:          date("day_ist").notNull(),
+    verifiedSeconds: integer("verified_seconds").notNull(),
+    frameCount:      integer("frame_count").notNull(),
+    intervalSeconds: integer("interval_seconds").notNull(),
+    flags:           jsonb("flags").$type<StudySessionFlags>().notNull().default(sql`'{}'::jsonb`),
+    createdAt:       timestamptz("created_at").notNull().default(sql`now()`),
+  },
+  (table) => [
+    index("study_sessions_user_day_idx").on(table.userId, table.dayIst),
+  ],
+);
+
+export type StudySession = typeof studySessions.$inferSelect;
+export type NewStudySession = typeof studySessions.$inferInsert;
+
 // ─── relations (optional — used by Drizzle relational API) ───────────────────
 
 export const usersRelations = relations(users, ({ many }) => ({
-  habits:   many(habits),
-  checkins: many(checkins),
-  badges:   many(badges),
+  habits:        many(habits),
+  checkins:      many(checkins),
+  badges:        many(badges),
+  studySessions: many(studySessions),
 }));
 
 export const habitsRelations = relations(habits, ({ one, many }) => ({
@@ -115,4 +166,8 @@ export const checkinsRelations = relations(checkins, ({ one }) => ({
 export const badgesRelations = relations(badges, ({ one }) => ({
   user:  one(users,  { fields: [badges.userId],  references: [users.id] }),
   habit: one(habits, { fields: [badges.habitId], references: [habits.id] }),
+}));
+
+export const studySessionsRelations = relations(studySessions, ({ one }) => ({
+  user: one(users, { fields: [studySessions.userId], references: [users.id] }),
 }));
