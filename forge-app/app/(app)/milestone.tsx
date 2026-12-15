@@ -1,103 +1,84 @@
 /**
- * Milestone celebration modal.
+ * Badge milestone celebration modal.
  *
  * Route: app/(app)/milestone.tsx
- * Open via: router.replace({ pathname: "/(app)/milestone", params: { n: "7" } })
- *
- * Shows a particle burst, big streak number, praise line, and a Continue button.
- * Continue navigates to /(app)/ (home).
+ * Params:
+ *   - n:       milestone number (e.g. "30")
+ *   - tier:    optional badge tier ("bronze" | "silver" | "sapphire" | "violet" | "legend")
+ *   - unseen:  optional comma-separated list of newly earned milestones to mark seen on dismiss
+ *   - preview: optional "1" for dev-only preview (does not write seenBadges)
  */
 "use client";
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import {
+  BackHandler,
+  Dimensions,
   Pressable,
+  StatusBar,
   StyleSheet,
   View,
-  Dimensions,
-  StatusBar,
 } from "react-native";
 import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withSpring,
-  withTiming,
-  withDelay,
-  withSequence,
   Easing,
   interpolate,
-  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSequence,
+  withSpring,
+  withTiming,
 } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
-import { useLocalSearchParams, router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { theme } from "../../src/theme";
+import { useAuth } from "../../src/auth/AuthContext";
 import { AppText } from "../../src/components/AppText";
+import { Badge } from "../../src/components/Badge";
+import { markBadgesSeen } from "../../src/lib/badgeStorage";
+import { queryKeys } from "../../src/lib/queryClient";
+import type { BadgesResponse, BadgeTier } from "../../src/types/api";
 
 const { width: W, height: H } = Dimensions.get("window");
-const NUM_PARTICLES = 24;
+const NUM_PARTICLES = 28;
+const VALID_TIERS = new Set<BadgeTier>(["bronze", "silver", "sapphire", "violet", "legend"]);
 
-// ─── Particle colours ─────────────────────────────────────────────────────────
-
-const PARTICLE_COLORS = [
-  theme.colors.accent,
-  "#FFB347",
-  theme.colors.success,
-  "#FFE066",
-  "#FF7A1A",
-  "#3DDC97",
-];
-
-// ─── Deterministic praise lines per milestone ─────────────────────────────────
-
-function praiseFor(n: number): string {
-  if (n >= 365) return "A whole year. Legendary.";
-  if (n >= 180) return "Half a year of showing up. Unstoppable.";
-  if (n >= 100) return "Triple digits. You are built different.";
-  if (n >= 90)  return "90 days. A new you has arrived.";
-  if (n >= 60)  return "Two months strong. The habit is yours.";
-  if (n >= 30)  return "30 days. The streak is real. Keep it.";
-  if (n >= 21)  return "21 days. Habit locked in.";
-  if (n >= 14)  return "Two weeks solid. No looking back.";
-  if (n >= 7)   return "One full week. The streak begins.";
-  return "Every rep counts. Keep going.";
-}
-
-// ─── Single particle ─────────────────────────────────────────────────────────
+// ─── Single confetti / spark particle ─────────────────────────────────────────
 
 interface ParticleProps {
   color: string;
-  angle: number;   // radians
-  delay: number;   // ms
-  size: number;    // px
+  angle: number;
+  delay: number;
+  size:  number;
+  dist:  number;
 }
 
-function Particle({ color, angle, delay, size }: ParticleProps) {
+function Particle({ color, angle, delay, size, dist }: ParticleProps) {
   const progress = useSharedValue(0);
 
   useEffect(() => {
     progress.value = withDelay(
       delay,
       withTiming(1, {
-        duration: 900,
-        easing: Easing.out(Easing.cubic),
+        duration: 1_050,
+        easing:   Easing.out(Easing.cubic),
       }),
     );
-  }, []);  // eslint-disable-line react-hooks/exhaustive-deps
-
-  const dist = 120 + Math.random() * 100;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const style = useAnimatedStyle(() => {
     const p = progress.value;
     const x = Math.cos(angle) * dist * p;
     const y = Math.sin(angle) * dist * p;
-    const opacity = interpolate(p, [0, 0.2, 0.8, 1], [0, 1, 1, 0]);
     return {
       transform: [
         { translateX: x },
         { translateY: y },
-        { scale: interpolate(p, [0, 0.3, 1], [0.2, 1.2, 0.5]) },
+        { rotate: `${p * 180}deg` },
+        { scale: interpolate(p, [0, 0.25, 1], [0.2, 1.15, 0.45]) },
       ],
-      opacity,
+      opacity: interpolate(p, [0, 0.15, 0.78, 1], [0, 1, 1, 0]),
     };
   });
 
@@ -105,10 +86,10 @@ function Particle({ color, angle, delay, size }: ParticleProps) {
     <Animated.View
       style={[
         {
-          position: "absolute",
-          width:  size,
-          height: size,
-          borderRadius: size / 2,
+          position:        "absolute",
+          width:           size,
+          height:          size * (size % 2 === 0 ? 1 : 0.55),
+          borderRadius:    size % 2 === 0 ? size / 2 : 2,
           backgroundColor: color,
         },
         style,
@@ -120,58 +101,88 @@ function Particle({ color, angle, delay, size }: ParticleProps) {
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
 export default function MilestoneScreen() {
-  const { n } = useLocalSearchParams<{ n?: string }>();
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const { n, tier: tierParam, unseen: unseenParam, preview } = useLocalSearchParams<{
+    n?:       string;
+    tier?:    string;
+    unseen?:  string;
+    preview?: string;
+  }>();
+
   const milestone = parseInt(n ?? "0", 10);
+  const isPreview = preview === "1";
 
-  // ── Entrance animations ─────────────────────────────────────────────────────
-  const glowOpacity  = useSharedValue(0);
-  const numberScale  = useSharedValue(0.5);
-  const numberOpacity = useSharedValue(0);
-  const subtitleY    = useSharedValue(20);
-  const subtitleOpacity = useSharedValue(0);
-  const btnOpacity   = useSharedValue(0);
-  const btnY         = useSharedValue(16);
+  // Resolve tier from route param first, then server-cached badges list
+  const cachedBadges = queryClient.getQueryData<BadgesResponse>(queryKeys.badges);
+  const tier: BadgeTier = useMemo(() => {
+    if (tierParam && VALID_TIERS.has(tierParam as BadgeTier)) {
+      return tierParam as BadgeTier;
+    }
+    const found = cachedBadges?.badges.find((b) => b.milestone === milestone);
+    if (found) return found.tier;
+    return "bronze";
+  }, [tierParam, cachedBadges, milestone]);
 
+  const tierPalette = theme.badgeTiers[tier];
+
+  // Milestones to mark seen when this modal is dismissed
+  const toMarkSeen = useMemo(() => {
+    const parsed = (unseenParam ?? "")
+      .split(",")
+      .map((s) => parseInt(s, 10))
+      .filter((v) => Number.isFinite(v) && v > 0);
+    if (milestone > 0 && !parsed.includes(milestone)) parsed.push(milestone);
+    return parsed;
+  }, [unseenParam, milestone]);
+
+  const markedRef = useRef(false);
+  const persistSeen = useCallback(async () => {
+    if (isPreview || !user?.id || markedRef.current) return;
+    markedRef.current = true;
+    await markBadgesSeen(user.id, toMarkSeen);
+  }, [isPreview, user?.id, toMarkSeen]);
+
+  // Entrance animations
+  const glowOpacity = useSharedValue(0);
+  const badgeScale = useSharedValue(0.45);
+  const badgeOpacity = useSharedValue(0);
+  const textY = useSharedValue(22);
+  const textOpacity = useSharedValue(0);
+  const btnOpacity = useSharedValue(0);
+  const btnY = useSharedValue(16);
   const hapticsTriggered = useRef(false);
 
   useEffect(() => {
-    // Haptic
     if (!hapticsTriggered.current) {
       hapticsTriggered.current = true;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
 
-    // Glow
-    glowOpacity.value = withDelay(100, withTiming(1, { duration: 600 }));
-
-    // Big number
-    numberScale.value = withDelay(
-      200,
-      withSpring(1, { damping: 10, stiffness: 100 }),
-    );
-    numberOpacity.value = withDelay(200, withTiming(1, { duration: 300 }));
-
-    // Subtitle
-    subtitleOpacity.value = withDelay(500, withTiming(1, { duration: 400 }));
-    subtitleY.value = withDelay(
-      500,
-      withTiming(0, { duration: 400, easing: Easing.out(Easing.quad) }),
-    );
-
-    // Button
-    btnOpacity.value = withDelay(800, withTiming(1, { duration: 350 }));
-    btnY.value = withDelay(
-      800,
-      withTiming(0, { duration: 350, easing: Easing.out(Easing.quad) }),
-    );
+    glowOpacity.value = withDelay(80, withTiming(1, { duration: 600 }));
+    badgeScale.value = withDelay(180, withSpring(1, { damping: 10, stiffness: 105 }));
+    badgeOpacity.value = withDelay(180, withTiming(1, { duration: 280 }));
+    textOpacity.value = withDelay(480, withTiming(1, { duration: 380 }));
+    textY.value = withDelay(480, withTiming(0, { duration: 380, easing: Easing.out(Easing.quad) }));
+    btnOpacity.value = withDelay(780, withTiming(1, { duration: 320 }));
+    btnY.value = withDelay(780, withTiming(0, { duration: 320, easing: Easing.out(Easing.quad) }));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Button press scale ──────────────────────────────────────────────────────
+  // Handle Android hardware back button so dismissed badges are marked seen
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      void persistSeen();
+      if (isPreview) router.back();
+      else router.replace("/(app)/");
+      return true;
+    });
+    return () => sub.remove();
+  }, [persistSeen, isPreview]);
+
   const btnScale = useSharedValue(1);
   const btnAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: btnScale.value }],
-    opacity: btnOpacity.value,
-    translateY: btnY.value,
+    opacity:   btnOpacity.value,
+    transform: [{ translateY: btnY.value }, { scale: btnScale.value }],
   }));
 
   const handleContinue = () => {
@@ -180,76 +191,89 @@ export default function MilestoneScreen() {
       withTiming(1, { duration: 120 }),
     );
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    // slight delay so animation finishes before navigation
-    setTimeout(() => router.replace("/(app)/"), 180);
+    void persistSeen();
+    setTimeout(() => {
+      if (isPreview) router.back();
+      else router.replace("/(app)/");
+    }, 160);
   };
 
-  // ── Animated styles ─────────────────────────────────────────────────────────
-  const glowStyle = useAnimatedStyle(() => ({
-    opacity: glowOpacity.value,
+  const glowStyle = useAnimatedStyle(() => ({ opacity: glowOpacity.value }));
+  const badgeAnimStyle = useAnimatedStyle(() => ({
+    opacity:   badgeOpacity.value,
+    transform: [{ scale: badgeScale.value }],
+  }));
+  const textStyle = useAnimatedStyle(() => ({
+    opacity:   textOpacity.value,
+    transform: [{ translateY: textY.value }],
   }));
 
-  const numberStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: numberScale.value }],
-    opacity:   numberOpacity.value,
-  }));
-
-  const subtitleStyle = useAnimatedStyle(() => ({
-    opacity:   subtitleOpacity.value,
-    transform: [{ translateY: subtitleY.value }],
-  }));
-
-  // ── Build particles ─────────────────────────────────────────────────────────
-  const particles = Array.from({ length: NUM_PARTICLES }, (_, i) => ({
-    angle: (i / NUM_PARTICLES) * Math.PI * 2,
-    color: PARTICLE_COLORS[i % PARTICLE_COLORS.length] as string,
-    delay: 80 + (i % 6) * 40,
-    size:  6 + (i % 4) * 3,
-  }));
+  const particles = useMemo(() => {
+    const palette = [tierPalette.from, tierPalette.color, "#FFFFFF", tierPalette.to];
+    return Array.from({ length: NUM_PARTICLES }, (_, i) => ({
+      angle: (i / NUM_PARTICLES) * Math.PI * 2,
+      color: palette[i % palette.length] as string,
+      delay: 80 + (i % 7) * 38,
+      size:  6 + (i % 5) * 2,
+      dist:  125 + (i % 4) * 32,
+    }));
+  }, [tierPalette]);
 
   return (
     <View style={styles.root}>
       <StatusBar barStyle="light-content" backgroundColor={theme.colors.background} />
 
-      {/* Background glow */}
-      <Animated.View style={[styles.glow, glowStyle]} pointerEvents="none" />
+      {/* Tier-colored background glow */}
+      <Animated.View
+        style={[
+          styles.glow,
+          { backgroundColor: tierPalette.glow, shadowColor: tierPalette.color },
+          glowStyle,
+        ]}
+        pointerEvents="none"
+      />
 
-      {/* Particle burst */}
+      {/* Particle / confetti burst */}
       <View style={styles.particleContainer} pointerEvents="none">
         {particles.map((p, i) => (
           <Particle key={i} {...p} />
         ))}
       </View>
 
-      {/* Content */}
       <View style={styles.content}>
-
-        {/* Milestone badge */}
-        <Animated.View style={[styles.badgeWrap, numberStyle]}>
-          <AppText style={styles.streakNumber}>{milestone}</AppText>
-          <AppText style={styles.streakLabel}>day streak</AppText>
+        <Animated.View style={[styles.badgeWrap, badgeAnimStyle]}>
+          <Badge milestone={milestone} tier={tier} earned size={156} />
         </Animated.View>
 
-        {/* Praise */}
-        <Animated.View style={subtitleStyle}>
-          <AppText style={styles.praise}>{praiseFor(milestone)}</AppText>
+        <Animated.View style={[styles.textWrap, textStyle]}>
+          <AppText variant="heading" style={styles.title}>
+            {milestone}-day streak
+          </AppText>
+          <AppText variant="bodyMedium" color={tierPalette.color} style={styles.subtitle}>
+            {tierPalette.label} badge earned
+          </AppText>
         </Animated.View>
 
-        {/* Spacer */}
         <View style={styles.spacer} />
 
-        {/* Continue button */}
         <Animated.View style={btnAnimStyle}>
-          <Pressable style={styles.btn} onPress={handleContinue}>
-            <AppText style={styles.btnText}>Continue</AppText>
+          <Pressable
+            style={[
+              styles.btn,
+              {
+                backgroundColor: tierPalette.color,
+                shadowColor:     tierPalette.color,
+              },
+            ]}
+            onPress={handleContinue}
+          >
+            <AppText variant="bodySemiBold" style={styles.btnText}>Continue</AppText>
           </Pressable>
         </Animated.View>
       </View>
     </View>
   );
 }
-
-// ─── Styles ───────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
   root: {
@@ -258,92 +282,69 @@ const styles = StyleSheet.create({
     alignItems:      "center",
     justifyContent:  "center",
   },
-
   glow: {
-    position:     "absolute",
-    width:        320,
-    height:       320,
-    borderRadius: 160,
-    backgroundColor: theme.colors.accentGlow,
-    // soft diffuse effect
-    shadowColor:  theme.colors.accent,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.9,
+    position:      "absolute",
+    width:         320,
+    height:        320,
+    borderRadius:  160,
+    opacity:       0.45,
+    shadowOffset:  { width: 0, height: 0 },
+    shadowOpacity: 0.85,
     shadowRadius:  80,
   },
-
   particleContainer: {
     position:       "absolute",
     width:          0,
     height:         0,
-    top:            H / 2,
+    top:            H / 2 - 40,
     left:           W / 2,
     alignItems:     "center",
     justifyContent: "center",
   },
-
   content: {
-    flex:           1,
-    alignItems:     "center",
-    justifyContent: "center",
+    flex:              1,
+    alignItems:        "center",
+    justifyContent:    "center",
     paddingHorizontal: 32,
-    paddingBottom:  48,
-    gap:            0,
+    paddingBottom:     48,
   },
-
   badgeWrap: {
+    alignItems:   "center",
+    marginBottom: 28,
+  },
+  textWrap: {
     alignItems: "center",
-    marginBottom: 20,
+    gap:        8,
   },
-
-  streakNumber: {
-    fontFamily:        theme.fonts.soraExtraBold ?? theme.fonts.soraBold,
-    fontSize:          96,
-    lineHeight:        96,
-    color:             theme.colors.accent,
-    includeFontPadding: false,
-    textShadowColor:   theme.colors.accentGlow,
-    textShadowOffset:  { width: 0, height: 0 },
-    textShadowRadius:  24,
-  },
-
-  streakLabel: {
-    fontFamily: theme.fonts.soraBold,
-    fontSize:   22,
+  title: {
+    fontFamily: theme.fonts.heading,
+    fontSize:   34,
+    lineHeight: 40,
     color:      theme.colors.text,
-    marginTop:  4,
-    letterSpacing: 1,
-  },
-
-  praise: {
-    fontFamily: theme.fonts.interMedium,
-    fontSize:   17,
-    color:      theme.colors.textMuted,
     textAlign:  "center",
-    lineHeight: 26,
-    marginTop:  8,
   },
-
+  subtitle: {
+    fontFamily:    theme.fonts.bodySemiBold,
+    fontSize:      17,
+    letterSpacing: 0.3,
+    textAlign:     "center",
+  },
   spacer: {
-    height: 60,
+    height: 56,
   },
-
   btn: {
-    backgroundColor: theme.colors.accent,
-    borderRadius:    theme.radius.lg,
-    paddingVertical: 16,
+    borderRadius:      theme.radius.lg,
+    paddingVertical:   16,
     paddingHorizontal: 56,
-    shadowColor:     theme.colors.accent,
-    shadowOffset:    { width: 0, height: 4 },
-    shadowOpacity:   0.4,
-    shadowRadius:    16,
-    elevation:       8,
+    shadowOffset:      { width: 0, height: 4 },
+    shadowOpacity:     0.4,
+    shadowRadius:      16,
+    elevation:         8,
   },
-
   btnText: {
-    fontFamily: theme.fonts.soraBold,
-    fontSize:   16,
-    color:      "#fff",
-    letterSpacing: 0.5,
+    fontFamily:    theme.fonts.heading,
+    fontSize:      16,
+    color:         "#0A0A0B",
+    letterSpacing: 0.4,
   },
 });

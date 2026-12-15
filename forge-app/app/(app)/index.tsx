@@ -1,20 +1,23 @@
 import React, { useEffect, useRef } from "react";
 import {
+  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { useIsRestoring, useQuery } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { MapPin, Shield } from "lucide-react-native";
+import { Award, ChevronRight, MapPin, Shield } from "lucide-react-native";
 
 import { theme } from "../../src/theme";
 import { useAuth } from "../../src/auth/AuthContext";
 import { Screen } from "../../src/components/Screen";
 import { AppText } from "../../src/components/AppText";
 import { Avatar } from "../../src/components/Avatar";
+import { Badge } from "../../src/components/Badge";
 import { Card } from "../../src/components/Card";
 import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
 import { ErrorState } from "../../src/components/ErrorState";
@@ -24,10 +27,11 @@ import { StreakRing } from "../../src/components/StreakRing";
 import { WeekStrip } from "../../src/components/WeekStrip";
 import { api, ApiError } from "../../src/api/client";
 import { useSlowLoading } from "../../src/hooks/useSlowLoading";
+import { initOrFindUnseenBadges } from "../../src/lib/badgeStorage";
 import { queryKeys } from "../../src/lib/queryClient";
 import { getMotivationLine } from "../../src/lib/motivation";
 import { firstName, timeGreeting } from "../../src/lib/utils";
-import type { GymSummary } from "../../src/types/api";
+import type { BadgesResponse, GymSummary } from "../../src/types/api";
 
 // ─── Today's date string (used only for stable motivation line) ───────────────
 function todayStr(): string {
@@ -41,42 +45,60 @@ const WAKING_MESSAGE =
 export default function HomeScreen() {
   const { user } = useAuth();
   const isRestoring = useIsRestoring();
-  const mountTimeRef = useRef<number>(Date.now());
-  const celebratedRef = useRef<number | null>(null);
+  const celebratedRef = useRef<string | null>(null);
 
   const summaryQuery = useQuery({
     queryKey: queryKeys.summary,
     queryFn:  () => api.get<GymSummary>("/api/v1/habits/gym/summary"),
   });
 
+  const badgesQuery = useQuery({
+    queryKey: queryKeys.badges,
+    queryFn:  () => api.get<BadgesResponse>("/api/v1/habits/gym/badges"),
+  });
+
   const summary = summaryQuery.data;
+  const badgesData = badgesQuery.data;
   const hasCachedData = summary != null;
   const isInitialLoading = !hasCachedData && (isRestoring || summaryQuery.isFetching || !summaryQuery.isError);
   const showFullError = !hasCachedData && !isRestoring && summaryQuery.isError && !summaryQuery.isFetching;
   const isSlowLoading = useSlowLoading(isInitialLoading, 5_000);
 
-  // Celebrate milestone only on fresh data fetched during this session
+  // Initialize seenBadges silently on first v1.2 run; celebrate unseen badges thereafter
   useEffect(() => {
-    const milestone = summary?.justReachedMilestone;
-    if (
-      milestone &&
-      !summaryQuery.isFetching &&
-      !summaryQuery.isError &&
-      summaryQuery.dataUpdatedAt > mountTimeRef.current &&
-      celebratedRef.current !== milestone
-    ) {
-      celebratedRef.current = milestone;
+    if (!user?.id || !badgesData || badgesQuery.isFetching || badgesQuery.isError) return;
+
+    const earnedMilestones = badgesData.badges
+      .filter((b) => b.earned)
+      .map((b) => b.milestone)
+      .sort((a, b) => a - b);
+
+    let cancelled = false;
+    void (async () => {
+      const unseen = await initOrFindUnseenBadges(user.id, earnedMilestones);
+      if (cancelled || unseen.length === 0) return;
+
+      const key = unseen.join(",");
+      if (celebratedRef.current === key) return;
+      celebratedRef.current = key;
+
+      const highest = unseen[unseen.length - 1]!;
+      const highestBadge = badgesData.badges.find((b) => b.milestone === highest);
+
       router.push({
         pathname: "/(app)/milestone",
-        params: { n: String(milestone) },
+        params: {
+          n:      String(highest),
+          tier:   highestBadge?.tier ?? "bronze",
+          unseen: key,
+        },
       });
-    }
-  }, [
-    summary?.justReachedMilestone,
-    summaryQuery.isFetching,
-    summaryQuery.isError,
-    summaryQuery.dataUpdatedAt,
-  ]);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id, badgesData, badgesQuery.isFetching, badgesQuery.isError]);
 
   const handleCheckin = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -90,7 +112,25 @@ export default function HomeScreen() {
 
   const handleRetry = () => {
     void summaryQuery.refetch();
+    void badgesQuery.refetch();
   };
+
+  const handleOpenBadges = () => {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    router.push("/(app)/badges");
+  };
+
+  const earnedBadgesCount = badgesData ? badgesData.badges.filter((b) => b.earned).length : 0;
+  const totalBadgesCount = badgesData ? badgesData.badges.length : 0;
+  const nextBadgeItem = badgesData?.nextMilestone != null
+    ? badgesData.badges.find((b) => b.milestone === badgesData.nextMilestone) ?? null
+    : null;
+  const nextBadgeProgress =
+    badgesData && badgesData.nextMilestone && badgesData.nextMilestone > 0
+      ? Math.min(Math.max(badgesData.currentStreak / badgesData.nextMilestone, 0), 1)
+      : badgesData && badgesData.nextMilestone === null && totalBadgesCount > 0
+        ? 1
+        : 0;
 
   const today = todayStr();
   const motiv = summary
@@ -231,7 +271,7 @@ export default function HomeScreen() {
             <View style={styles.hero}>
               <StreakRing
                 streak={summary.currentStreak}
-                target={summary.nextMilestone?.target ?? Math.max(summary.currentStreak + 1, 3)}
+                target={summary.nextMilestone?.target ?? Math.max(summary.currentStreak, 1)}
               />
 
               {/* Grace days chip */}
@@ -260,10 +300,76 @@ export default function HomeScreen() {
 
               {/* Stat row */}
               <View style={styles.statRow}>
-                <StatCard label="Best streak" value={String(summary.bestStreak)} />
+                <BestStreakStatCard
+                  value={summary.bestStreak}
+                  isPersonalBest={summary.currentStreak === summary.bestStreak && summary.currentStreak > 0}
+                />
                 <StatCard label="Total check-ins" value={String(summary.totalCheckins)} />
               </View>
             </View>
+
+            {/* ── Badges card ──────────────────────────────────────────── */}
+            <Pressable style={styles.badgesCard} onPress={handleOpenBadges}>
+              <View style={styles.badgesCardTop}>
+                <View style={styles.badgesTitleRow}>
+                  <Award size={16} color={theme.colors.text} strokeWidth={1.75} />
+                  <AppText variant="bodySemiBold">Badges</AppText>
+                </View>
+                <View style={styles.badgesCountRow}>
+                  <AppText variant="captionMedium" color={theme.colors.textMuted}>
+                    {badgesData
+                      ? `${earnedBadgesCount} of ${totalBadgesCount} earned`
+                      : badgesQuery.isError
+                        ? "Tap to view"
+                        : "Loading..."}
+                  </AppText>
+                  <ChevronRight size={15} color={theme.colors.textFaint} strokeWidth={1.75} />
+                </View>
+              </View>
+
+              {badgesData && (
+                <View style={styles.badgesPreviewRow}>
+                  {nextBadgeItem ? (
+                    <>
+                      <Badge
+                        milestone={nextBadgeItem.milestone}
+                        tier={nextBadgeItem.tier}
+                        earned={false}
+                        currentStreak={badgesData.currentStreak}
+                        size={42}
+                      />
+                      <View style={styles.badgesProgressCol}>
+                        <AppText variant="captionMedium" color={theme.colors.text}>
+                          Next: {nextBadgeItem.milestone}-day {theme.badgeTiers[nextBadgeItem.tier].label}
+                        </AppText>
+                        <View style={styles.progressTrack}>
+                          <View
+                            style={[
+                              styles.progressFill,
+                              {
+                                width: `${Math.round(nextBadgeProgress * 100)}%`,
+                                backgroundColor: theme.badgeTiers[nextBadgeItem.tier].color,
+                              },
+                            ]}
+                          />
+                        </View>
+                        <AppText variant="caption" color={theme.colors.textFaint}>
+                          {badgesData.daysToNext ?? Math.max(0, nextBadgeItem.milestone - badgesData.currentStreak)}{" "}
+                          {(badgesData.daysToNext ?? Math.max(0, nextBadgeItem.milestone - badgesData.currentStreak)) === 1
+                            ? "day"
+                            : "days"}{" "}
+                          to go
+                        </AppText>
+                      </View>
+                    </>
+                  ) : (
+                    <AppText variant="caption" color={theme.colors.textMuted}>
+                      All badges unlocked. View your collection.
+                    </AppText>
+                  )}
+                </View>
+              )}
+            </Pressable>
 
             {/* ── Week strip ───────────────────────────────────────────── */}
             <View style={styles.section}>
@@ -336,6 +442,34 @@ export default function HomeScreen() {
   );
 }
 
+function BestStreakStatCard({
+  value,
+  isPersonalBest,
+}: {
+  value: number;
+  isPersonalBest: boolean;
+}) {
+  return (
+    <View style={styles.bestStatCard}>
+      <LinearGradient
+        colors={["rgba(61, 220, 151, 0.14)", theme.colors.surface]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0, y: 1 }}
+        style={[StyleSheet.absoluteFill, { borderRadius: theme.radius.xl }]}
+      />
+      <AppText variant="heading" style={styles.bestStatValue}>{String(value)}</AppText>
+      <AppText variant="caption" color={theme.colors.textFaint}>Best streak</AppText>
+      {isPersonalBest && (
+        <View style={styles.pbChip}>
+          <AppText variant="caption" color={theme.colors.success} style={styles.pbChipText}>
+            Personal best
+          </AppText>
+        </View>
+      )}
+    </View>
+  );
+}
+
 function StatCard({ label, value }: { label: string; value: string }) {
   return (
     <View style={styles.statCard}>
@@ -404,11 +538,85 @@ const styles = StyleSheet.create({
     borderColor:     theme.colors.border,
     padding:         16,
     alignItems:      "center",
+    justifyContent:  "center",
     gap:             4,
+  },
+  bestStatCard: {
+    flex:            1,
+    backgroundColor: theme.colors.surface,
+    borderRadius:    theme.radius.xl,
+    borderWidth:     1,
+    borderColor:     "rgba(61, 220, 151, 0.35)",
+    padding:         16,
+    alignItems:      "center",
+    justifyContent:  "center",
+    gap:             4,
+    overflow:        "hidden",
   },
   statValue: {
     fontSize: 32,
     color:    theme.colors.text,
+  },
+  bestStatValue: {
+    fontSize: 32,
+    color:    theme.colors.success,
+  },
+  pbChip: {
+    marginTop:         2,
+    paddingHorizontal: 8,
+    paddingVertical:   2,
+    borderRadius:      theme.radius.full,
+    backgroundColor:   "rgba(61, 220, 151, 0.14)",
+    borderWidth:       1,
+    borderColor:       "rgba(61, 220, 151, 0.3)",
+  },
+  pbChipText: {
+    fontSize:   10,
+    fontFamily: theme.fonts.bodySemiBold,
+  },
+  badgesCard: {
+    backgroundColor: theme.colors.surface,
+    borderRadius:    theme.radius.xl,
+    borderWidth:     1,
+    borderColor:     theme.colors.border,
+    padding:         16,
+    marginBottom:    24,
+    gap:             12,
+  },
+  badgesCardTop: {
+    flexDirection:  "row",
+    alignItems:     "center",
+    justifyContent: "space-between",
+  },
+  badgesTitleRow: {
+    flexDirection: "row",
+    alignItems:    "center",
+    gap:           8,
+  },
+  badgesCountRow: {
+    flexDirection: "row",
+    alignItems:    "center",
+    gap:           4,
+  },
+  badgesPreviewRow: {
+    flexDirection: "row",
+    alignItems:    "center",
+    gap:           12,
+  },
+  badgesProgressCol: {
+    flex: 1,
+    gap:  5,
+  },
+  progressTrack: {
+    width:           "100%",
+    height:          5,
+    borderRadius:    3,
+    backgroundColor: theme.colors.surfaceRaised,
+    overflow:        "hidden",
+  },
+  progressFill: {
+    height:       "100%",
+    borderRadius: 3,
   },
   section: {
     marginBottom: 20,

@@ -18,6 +18,51 @@ export const colors = {
   danger:  "#FF5C5C",
   rest:    "#7C8CFF",
   grace:   "#FFB020",
+
+  // Badge tier colors (distinct from green, ember, and amber)
+  badgeBronze:   "#B08463",
+  badgeSilver:   "#C7D0DB",
+  badgeSapphire: "#3B82F6",
+  badgeViolet:   "#A855F7",
+  badgeLegend:   "#EC4899",
+} as const;
+
+export const badgeTiers = {
+  bronze: {
+    color: "#B08463",
+    from:  "#CE9F7B",
+    to:    "#754F35",
+    glow:  "rgba(176, 132, 99, 0.35)",
+    label: "Bronze",
+  },
+  silver: {
+    color: "#C7D0DB",
+    from:  "#E4EAF1",
+    to:    "#8B97A6",
+    glow:  "rgba(199, 208, 219, 0.32)",
+    label: "Silver",
+  },
+  sapphire: {
+    color: "#3B82F6",
+    from:  "#60A5FA",
+    to:    "#1E40AF",
+    glow:  "rgba(59, 130, 246, 0.38)",
+    label: "Sapphire",
+  },
+  violet: {
+    color: "#A855F7",
+    from:  "#C084FC",
+    to:    "#6B21A8",
+    glow:  "rgba(168, 85, 247, 0.38)",
+    label: "Violet",
+  },
+  legend: {
+    color: "#EC4899",
+    from:  "#F472B6",
+    to:    "#9D174D",
+    glow:  "rgba(236, 72, 153, 0.40)",
+    label: "Legend",
+  },
 } as const;
 
 // ─── Font families (must match useFonts key names exactly) ───────────────────
@@ -76,6 +121,7 @@ export const SCREEN_PADDING = 20;
 
 export const theme = {
   colors,
+  badgeTiers,
   fonts,
   fontSize,
   spacing,

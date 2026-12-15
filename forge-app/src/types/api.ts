@@ -26,6 +26,24 @@ export interface CheckinResponse {
   distanceM:            number;
   currentStreak:        number;
   justReachedMilestone: number | null;
+  newBadges?:           number[];
+}
+
+export type BadgeTier = "bronze" | "silver" | "sapphire" | "violet" | "legend";
+
+export interface BadgeItem {
+  milestone:  number;
+  tier:       BadgeTier;
+  earned:     boolean;
+  earnedDate: string | null;
+}
+
+export interface BadgesResponse {
+  currentStreak: number;
+  bestStreak:    number;
+  nextMilestone: number | null;
+  daysToNext:    number | null;
+  badges:        BadgeItem[];
 }
 
 export interface WeekDay {

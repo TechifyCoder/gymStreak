@@ -8,6 +8,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -25,6 +26,7 @@ import Animated, {
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import {
+  Award,
   LogOut,
   MapPin,
   Bell,
@@ -70,7 +72,7 @@ export default function ProfileScreen() {
   // ── Gym habit (cached via react-query) ──────────────────────────────────────
   const habitQuery = useQuery({
     queryKey: queryKeys.habitGym,
-    queryFn:  () => api.get<GymHabit>("/api/v1/habits/gym"),
+    queryFn: () => api.get<GymHabit>("/api/v1/habits/gym"),
   });
   const habit = habitQuery.data;
   const hasCachedHabit = habit != null;
@@ -79,7 +81,7 @@ export default function ProfileScreen() {
   const isSlowHabit = useSlowLoading(habitLoading, 5_000);
 
   // ── Reminders ───────────────────────────────────────────────────────────────
-  const [reminder,     setReminder]     = useState<ReminderSettings>({ enabled: false, hour: 18, minute: 0 });
+  const [reminder, setReminder] = useState<ReminderSettings>({ enabled: false, hour: 18, minute: 0 });
   const [savingRemind, setSavingRemind] = useState(false);
 
   // ── Load reminder settings on mount ─────────────────────────────────────────
@@ -100,7 +102,10 @@ export default function ProfileScreen() {
         Alert.alert(
           "Notifications blocked",
           "Open Settings and allow notifications for Forge, then try again.",
-          [{ text: "OK" }],
+          [
+            { text: "Cancel", style: "cancel" },
+            { text: "Open Settings", onPress: () => void Linking.openSettings() },
+          ],
         );
         return;
       }
@@ -333,6 +338,22 @@ export default function ProfileScreen() {
         )}
       </Card>
 
+      {/* ── Badges ──────────────────────────────────────────────────────────── */}
+      <SectionLabel text="ACHIEVEMENTS" />
+      <Card>
+        <Pressable
+          style={styles.row}
+          onPress={() => router.push("/(app)/badges")}
+        >
+          <Award size={18} color={theme.colors.badgeSapphire} strokeWidth={1.75} />
+          <View style={styles.rowText}>
+            <AppText style={styles.rowTitle}>Badges</AppText>
+            <AppText style={styles.rowSub}>View earned and locked streak badges</AppText>
+          </View>
+          <ChevronRight size={16} color={theme.colors.textFaint} strokeWidth={1.75} />
+        </Pressable>
+      </Card>
+
       {/* ── App info ────────────────────────────────────────────────────────── */}
       <SectionLabel text="APP" />
       <Card>
@@ -382,150 +403,150 @@ const { colors, fonts, fontSize, spacing, radius } = theme;
 
 const styles = StyleSheet.create({
   root: {
-    flex:            1,
+    flex: 1,
     backgroundColor: colors.background,
   },
   scroll: {
     paddingHorizontal: 20,
-    paddingTop:        16,
+    paddingTop: 16,
   },
 
   // Avatar
   avatarSection: {
-    alignItems:   "center",
-    paddingTop:   16,
+    alignItems: "center",
+    paddingTop: 16,
     paddingBottom: 28,
-    gap:           6,
+    gap: 6,
   },
   avatar: {
-    width:        72,
-    height:       72,
+    width: 72,
+    height: 72,
     borderRadius: 36,
     marginBottom: 4,
   },
   avatarFallback: {
-    width:           72,
-    height:          72,
-    borderRadius:    36,
+    width: 72,
+    height: 72,
+    borderRadius: 36,
     backgroundColor: colors.accentSoft,
-    alignItems:      "center",
-    justifyContent:  "center",
-    marginBottom:    4,
-    borderWidth:     1,
-    borderColor:     colors.accent,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: 4,
+    borderWidth: 1,
+    borderColor: colors.accent,
   },
   avatarInitials: {
     fontFamily: fonts.heading,
-    fontSize:   26,
-    color:      colors.accent,
+    fontSize: 26,
+    color: colors.accent,
   },
   name: {
     fontFamily: fonts.heading,
-    fontSize:   fontSize.bodyLg,
-    color:      colors.text,
+    fontSize: fontSize.bodyLg,
+    color: colors.text,
   },
   email: {
     fontFamily: fonts.body,
-    fontSize:   fontSize.caption,
-    color:      colors.textMuted,
+    fontSize: fontSize.caption,
+    color: colors.textMuted,
   },
 
   // Section label
   sectionLabel: {
-    fontFamily:   fonts.bodySemiBold,
-    fontSize:     11,
-    color:        colors.textFaint,
+    fontFamily: fonts.bodySemiBold,
+    fontSize: 11,
+    color: colors.textFaint,
     letterSpacing: 1.2,
-    marginBottom:  8,
-    marginTop:     20,
-    marginLeft:    4,
+    marginBottom: 8,
+    marginTop: 20,
+    marginLeft: 4,
   },
 
   // Card
   card: {
     backgroundColor: colors.surface,
-    borderRadius:    radius.xl,
-    borderWidth:     1,
-    borderColor:     colors.border,
-    overflow:        "hidden",
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: "hidden",
   },
 
   divider: {
-    height:          1,
+    height: 1,
     backgroundColor: colors.border,
     marginHorizontal: 16,
   },
 
   // Row
   row: {
-    flexDirection:  "row",
-    alignItems:     "center",
-    gap:            12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
     paddingVertical: 14,
     paddingHorizontal: 16,
   },
   rowText: {
     flex: 1,
-    gap:  2,
+    gap: 2,
   },
   rowTitle: {
     fontFamily: fonts.bodyMedium,
-    fontSize:   fontSize.body,
-    color:      colors.text,
+    fontSize: fontSize.body,
+    color: colors.text,
   },
   rowSub: {
     fontFamily: fonts.body,
-    fontSize:   fontSize.captionLg,
-    color:      colors.textMuted,
+    fontSize: fontSize.captionLg,
+    color: colors.textMuted,
   },
 
   // Time picker
   timeSection: {
     paddingHorizontal: 16,
-    paddingBottom:     14,
-    paddingTop:        10,
-    gap:               8,
+    paddingBottom: 14,
+    paddingTop: 10,
+    gap: 8,
   },
   timeLabelRow: {
     flexDirection: "row",
-    alignItems:    "center",
-    gap:           6,
-    marginBottom:  4,
+    alignItems: "center",
+    gap: 6,
+    marginBottom: 4,
   },
   timeLabelText: {
     fontFamily: fonts.heading,
-    fontSize:   22,
-    color:      colors.text,
+    fontSize: 22,
+    color: colors.text,
   },
   chipGroupLabel: {
     fontFamily: fonts.bodySemiBold,
-    fontSize:   11,
-    color:      colors.textFaint,
+    fontSize: 11,
+    color: colors.textFaint,
     letterSpacing: 0.8,
-    marginTop:  4,
+    marginTop: 4,
   },
   chips: {
     flexDirection: "row",
-    flexWrap:      "wrap",
-    gap:           8,
-    marginTop:     4,
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 4,
   },
   chip: {
     paddingHorizontal: 14,
-    paddingVertical:   8,
-    borderRadius:      spacing.md,
-    backgroundColor:   colors.surfaceRaised,
-    borderWidth:       1,
-    borderColor:       colors.border,
+    paddingVertical: 8,
+    borderRadius: spacing.md,
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   chipActive: {
     backgroundColor: colors.accentSoft,
-    borderColor:     colors.accent,
+    borderColor: colors.accent,
   },
   chipText: {
     fontFamily: fonts.bodyMedium,
-    fontSize:   fontSize.captionLg,
-    color:      colors.textMuted,
+    fontSize: fontSize.captionLg,
+    color: colors.textMuted,
   },
   chipTextActive: {
     color: colors.accent,
@@ -533,24 +554,24 @@ const styles = StyleSheet.create({
 
   // Sign out
   signOutWrap: {
-    marginTop:    28,
-    alignItems:   "center",
+    marginTop: 28,
+    alignItems: "center",
   },
   signOutBtn: {
-    flexDirection:  "row",
-    alignItems:     "center",
-    gap:            8,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     paddingVertical: 14,
     paddingHorizontal: 28,
-    borderRadius:   radius.lg,
-    borderWidth:    1,
-    borderColor:    "rgba(255,92,92,0.25)",
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: "rgba(255,92,92,0.25)",
     backgroundColor: "rgba(255,92,92,0.08)",
   },
   signOutText: {
     fontFamily: fonts.bodySemiBold,
-    fontSize:   fontSize.body,
-    color:      colors.danger,
+    fontSize: fontSize.body,
+    color: colors.danger,
   },
 
   bottomPad: {
