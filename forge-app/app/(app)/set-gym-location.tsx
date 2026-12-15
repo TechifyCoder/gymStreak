@@ -10,6 +10,7 @@ import {
 import * as Location from "expo-location";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { MapPin, CheckCircle } from "lucide-react-native";
 
 import { theme } from "../../src/theme";
@@ -19,6 +20,7 @@ import { PrimaryButton } from "../../src/components/PrimaryButton";
 import { SecondaryButton } from "../../src/components/SecondaryButton";
 import { Card } from "../../src/components/Card";
 import { api, ApiError } from "../../src/api/client";
+import { queryKeys } from "../../src/lib/queryClient";
 import type { GymHabit } from "../../src/types/api";
 
 // ─── Accuracy quality ─────────────────────────────────────────────────────────
@@ -52,6 +54,7 @@ const RADIUS_OPTIONS = [100, 150, 250] as const;
 type Phase = "permission" | "locating" | "ready" | "saving" | "done" | "error";
 
 export default function SetGymLocationScreen() {
+  const queryClient = useQueryClient();
   const [phase,       setPhase]       = useState<Phase>("permission");
   const [errorMsg,    setErrorMsg]    = useState<string | null>(null);
   const [coords,      setCoords]      = useState<{ lat: number; lng: number; accuracyM: number } | null>(null);
@@ -113,6 +116,8 @@ export default function SetGymLocationScreen() {
         lng:     coords.lng,
         radiusM,
       });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.habitGym });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.summary });
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setPhase("done");
       setTimeout(() => router.replace("/(app)/"), 1_200);

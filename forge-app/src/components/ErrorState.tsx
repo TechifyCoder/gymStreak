@@ -6,14 +6,16 @@ import { AppText } from "./AppText";
 import { SecondaryButton } from "./SecondaryButton";
 
 interface ErrorStateProps {
-  title?:   string;
-  message?: string;
-  onRetry?: () => void;
+  title?:      string;
+  message?:    string;
+  retryLabel?: string;
+  onRetry?:    () => void;
 }
 
 export function ErrorState({
-  title   = "Something went wrong",
+  title      = "Something went wrong",
   message,
+  retryLabel = "Try again",
   onRetry,
 }: ErrorStateProps) {
   return (
@@ -31,7 +33,7 @@ export function ErrorState({
       ) : null}
       {onRetry ? (
         <View style={styles.action}>
-          <SecondaryButton onPress={onRetry}>Try again</SecondaryButton>
+          <SecondaryButton onPress={onRetry}>{retryLabel}</SecondaryButton>
         </View>
       ) : null}
     </View>

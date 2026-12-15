@@ -1,7 +1,9 @@
 import { getToken } from "../auth/storage";
 
 const BASE = process.env["EXPO_PUBLIC_API_URL"] ?? "";
-const TIMEOUT_MS = 30_000;
+const TIMEOUT_MS = 45_000;
+const WARMUP_TIMEOUT_MS = 70_000;
+const GET_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
 
 // ─── Error type ───────────────────────────────────────────────────────────────
 
@@ -23,9 +25,44 @@ export function setUnauthorizedHandler(fn: () => void): void {
   _onUnauthorized = fn;
 }
 
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableTransportError(err: ApiError): boolean {
+  return err.status === 0 && (err.code === "NETWORK_ERROR" || err.code === "TIMEOUT");
+}
+
+// ─── Fire-and-forget server warm-up ───────────────────────────────────────────
+// Wakes both Render free tier and Neon Postgres on app launch.
+// Never sends auth tokens, ignores all results, and never shows errors.
+
+export function warmUpServer(): void {
+  if (!BASE) return;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), WARMUP_TIMEOUT_MS);
+  const url = `${BASE}/health/db`;
+  console.warn(`[api] warm-up → GET ${url}`);
+
+  void fetch(url, { method: "GET", signal: controller.signal })
+    .then((res) => {
+      console.warn(`[api] warm-up ← ${res.status} GET ${url}`);
+    })
+    .catch((err: unknown) => {
+      console.warn("[api] warm-up ignored:", String(err));
+    })
+    .finally(() => {
+      clearTimeout(timer);
+    });
+}
+
 // ─── Core fetch wrapper ───────────────────────────────────────────────────────
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function executeRequest<T>(path: string, init: RequestInit): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
   const token = await getToken();
 
   const headers: Record<string, string> = {
@@ -38,7 +75,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
   const url = `${BASE}${path}`;
-  console.warn(`[api] → ${init.method ?? "GET"} ${url}`);
+  console.warn(`[api] → ${method} ${url}`);
 
   try {
     const res = await fetch(url, {
@@ -49,14 +86,27 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
     clearTimeout(timer);
 
-    console.warn(`[api] ← ${res.status} ${init.method ?? "GET"} ${url}`);
+    console.warn(`[api] ← ${res.status} ${method} ${url}`);
 
     if (res.status === 401) {
       _onUnauthorized?.();
       throw new ApiError("UNAUTHORIZED", "Session expired. Please sign in again.", 401);
     }
 
-    const json = (await res.json()) as unknown;
+    let json: unknown;
+    try {
+      json = (await res.json()) as unknown;
+    } catch {
+      if (!res.ok) {
+        console.warn(`[api] non-JSON error body (${res.status}) for ${method} ${url}`);
+        throw new ApiError(
+          res.status >= 500 ? "SERVER_ERROR" : "HTTP_ERROR",
+          res.status >= 500 ? "Server error. Please try again." : "Something went wrong",
+          res.status,
+        );
+      }
+      throw new ApiError("INVALID_RESPONSE", "Invalid server response.", res.status);
+    }
 
     if (!res.ok) {
       const err = json as { error?: { code?: string; message?: string } };
@@ -81,6 +131,33 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 }
 
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  const maxRetries = method === "GET" ? GET_RETRY_DELAYS_MS.length : 0;
+
+  let attempt = 0;
+  while (true) {
+    try {
+      return await executeRequest<T>(path, init);
+    } catch (err) {
+      if (
+        !(err instanceof ApiError) ||
+        attempt >= maxRetries ||
+        !isRetryableTransportError(err)
+      ) {
+        throw err;
+      }
+
+      const delayMs = GET_RETRY_DELAYS_MS[attempt] ?? 5_000;
+      console.warn(
+        `[api] retry ${attempt + 1}/${maxRetries} for ${method} ${BASE}${path} in ${delayMs}ms (reason: ${err.code})`,
+      );
+      await sleep(delayMs);
+      attempt += 1;
+    }
+  }
+}
+
 // ─── Typed client ─────────────────────────────────────────────────────────────
 
 export const api = {
@@ -89,4 +166,3 @@ export const api = {
   put:  <T>(path: string, body: unknown) => request<T>(path, { method: "PUT",   body: JSON.stringify(body) }),
   patch:<T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
 };
-

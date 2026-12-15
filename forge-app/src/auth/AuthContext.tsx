@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import { GoogleSignin } from "@react-native-google-signin/google-signin";
 import { api, setUnauthorizedHandler } from "../api/client";
+import { clearPersistedQueryCache } from "../lib/queryClient";
 import {
   clearAll,
   getToken,
@@ -74,7 +75,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.warn("[auth] GoogleSignin.signOut error (ignored):", String(err));
     }
-    await clearAll();
+    await Promise.all([clearAll(), clearPersistedQueryCache()]);
     setState({ user: null, isLoading: false });
   }, []);
 

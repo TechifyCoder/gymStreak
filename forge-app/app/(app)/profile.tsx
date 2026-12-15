@@ -34,10 +34,14 @@ import {
   Clock,
 } from "lucide-react-native";
 
+import { useIsRestoring, useQuery } from "@tanstack/react-query";
 import { theme } from "../../src/theme";
 import { AppText } from "../../src/components/AppText";
+import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
 import { useAuth } from "../../src/auth/AuthContext";
-import { api, ApiError } from "../../src/api/client";
+import { api } from "../../src/api/client";
+import { useSlowLoading } from "../../src/hooks/useSlowLoading";
+import { queryKeys } from "../../src/lib/queryClient";
 import type { GymHabit } from "../../src/types/api";
 import {
   loadReminderSettings,
@@ -61,35 +65,27 @@ function pad(n: number): string {
 
 export default function ProfileScreen() {
   const { user, signOut } = useAuth();
+  const isRestoring = useIsRestoring();
 
-  // ── Gym habit ───────────────────────────────────────────────────────────────
-  const [habit,       setHabit]       = useState<GymHabit | null>(null);
-  const [habitLoading, setHabitLoading] = useState(true);
-  const [habitError,  setHabitError]  = useState<string | null>(null);
+  // ── Gym habit (cached via react-query) ──────────────────────────────────────
+  const habitQuery = useQuery({
+    queryKey: queryKeys.habitGym,
+    queryFn:  () => api.get<GymHabit>("/api/v1/habits/gym"),
+  });
+  const habit = habitQuery.data;
+  const hasCachedHabit = habit != null;
+  const habitLoading = !hasCachedHabit && (isRestoring || habitQuery.isFetching || !habitQuery.isError);
+  const habitError = !hasCachedHabit && !isRestoring && habitQuery.isError && !habitQuery.isFetching;
+  const isSlowHabit = useSlowLoading(habitLoading, 5_000);
 
   // ── Reminders ───────────────────────────────────────────────────────────────
   const [reminder,     setReminder]     = useState<ReminderSettings>({ enabled: false, hour: 18, minute: 0 });
   const [savingRemind, setSavingRemind] = useState(false);
 
-  // ── Load on mount ───────────────────────────────────────────────────────────
+  // ── Load reminder settings on mount ─────────────────────────────────────────
   useEffect(() => {
-    void loadHabit();
     void loadReminder();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const loadHabit = async () => {
-    setHabitLoading(true);
-    setHabitError(null);
-    try {
-      const h = await api.get<GymHabit>("/api/v1/habits/gym");
-      setHabit(h);
-    } catch (err) {
-      const msg = err instanceof ApiError ? err.message : "Could not load gym info.";
-      setHabitError(msg);
-    } finally {
-      setHabitLoading(false);
-    }
-  };
+  }, []);
 
   const loadReminder = async () => {
     const s = await loadReminderSettings();
@@ -213,13 +209,29 @@ export default function ProfileScreen() {
 
       {/* ── Gym location ────────────────────────────────────────────────────── */}
       <SectionLabel text="GYM LOCATION" />
+      {hasCachedHabit && (
+        <CacheStatusBanner
+          isFetching={habitQuery.isFetching}
+          isError={habitQuery.isError}
+        />
+      )}
       <Card>
         <View style={styles.row}>
           <MapPin size={18} color={theme.colors.accent} strokeWidth={1.75} />
           <View style={styles.rowText}>
             <AppText style={styles.rowTitle}>Saved location</AppText>
             <AppText style={styles.rowSub}>{locationText}</AppText>
+            {habitLoading && isSlowHabit && (
+              <AppText style={styles.rowSub}>
+                Waking up the server. The first open after a break can take up to a minute.
+              </AppText>
+            )}
           </View>
+          {habitError && (
+            <Pressable onPress={() => void habitQuery.refetch()} hitSlop={8}>
+              <AppText variant="captionMedium" color={theme.colors.accent}>Retry</AppText>
+            </Pressable>
+          )}
         </View>
         <Divider />
         <Pressable

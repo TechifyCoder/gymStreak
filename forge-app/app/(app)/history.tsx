@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from "react";
+import React, { useState } from "react";
 import {
   Image,
   Modal,
@@ -7,6 +7,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import { useIsRestoring, useQuery } from "@tanstack/react-query";
 import { Check, ChevronLeft, ChevronRight, Moon, X } from "lucide-react-native";
 import * as FileSystem from "expo-file-system";
 import * as Haptics from "expo-haptics";
@@ -14,8 +15,12 @@ import * as Haptics from "expo-haptics";
 import { theme } from "../../src/theme";
 import { Screen } from "../../src/components/Screen";
 import { AppText } from "../../src/components/AppText";
+import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
+import { ErrorState } from "../../src/components/ErrorState";
 import { Skeleton } from "../../src/components/Skeleton";
 import { api, ApiError } from "../../src/api/client";
+import { useSlowLoading } from "../../src/hooks/useSlowLoading";
+import { queryKeys } from "../../src/lib/queryClient";
 import { getCheckinPhoto } from "../../src/lib/checkinStorage";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -44,6 +49,9 @@ const MONTH_NAMES = [
 const DAY_LABELS = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
 const OFF_WEEKDAYS = new Set([0]); // Sunday
 
+const WAKING_MESSAGE =
+  "Waking up the server. The first open after a break can take up to a minute.";
+
 function todayDateStr(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -58,7 +66,7 @@ function monthRange(year: number, month: number): { from: string; to: string } {
 function buildCalendar(year: number, month: number, checkins: CheckinRecord[]): CalendarDay[] {
   const checkinMap = new Map(checkins.map((c) => [c.checkinDate, c]));
   const today = todayDateStr();
-  const { from, to } = monthRange(year, month);
+  const { from } = monthRange(year, month);
   const firstWd = new Date(from + "T00:00:00Z").getUTCDay(); // 0=Sun
   // Pad so Monday is first column: Mon=0…Sun=6
   const pad = firstWd === 0 ? 6 : firstWd - 1;
@@ -90,28 +98,28 @@ function buildCalendar(year: number, month: number, checkins: CheckinRecord[]): 
 
 export default function HistoryScreen() {
   const now = new Date();
+  const isRestoring = useIsRestoring();
   const [year,     setYear]     = useState(now.getFullYear());
   const [month,    setMonth]    = useState(now.getMonth() + 1); // 1-indexed
-  const [checkins, setCheckins] = useState<CheckinRecord[]>([]);
-  const [loading,  setLoading]  = useState(true);
   const [selected, setSelected] = useState<{ record: CheckinRecord; photoUri: string | null } | null>(null);
 
-  const loadMonth = useCallback(async (y: number, m: number) => {
-    setLoading(true);
-    try {
-      const { from, to } = monthRange(y, m);
-      const data = await api.get<{ checkins: CheckinRecord[] }>(
-        `/api/v1/checkins?from=${from}&to=${to}`,
-      );
-      setCheckins(data.checkins);
-    } catch {
-      setCheckins([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const { from, to } = monthRange(year, month);
 
-  React.useEffect(() => { void loadMonth(year, month); }, [year, month, loadMonth]);
+  const checkinsQuery = useQuery({
+    queryKey: queryKeys.checkins(from, to),
+    queryFn:  () =>
+      api.get<{ checkins: CheckinRecord[] }>(
+        `/api/v1/checkins?from=${from}&to=${to}`,
+      ),
+  });
+
+  const hasCachedData = checkinsQuery.data != null;
+  const checkins = checkinsQuery.data?.checkins ?? [];
+  const isInitialLoading =
+    !hasCachedData && (isRestoring || checkinsQuery.isFetching || !checkinsQuery.isError);
+  const showFullError =
+    !hasCachedData && !isRestoring && checkinsQuery.isError && !checkinsQuery.isFetching;
+  const isSlowLoading = useSlowLoading(isInitialLoading, 5_000);
 
   const prevMonth = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -140,6 +148,10 @@ export default function HistoryScreen() {
   };
 
   const calendar = buildCalendar(year, month, checkins);
+  const errorMsg =
+    checkinsQuery.error instanceof ApiError
+      ? checkinsQuery.error.message
+      : "Could not load your history.";
 
   return (
     <Screen>
@@ -149,6 +161,14 @@ export default function HistoryScreen() {
       >
         {/* Header */}
         <AppText variant="heading" style={styles.title}>History</AppText>
+
+        {/* Subtle cache status banner (only when cached data exists) */}
+        {hasCachedData && (
+          <CacheStatusBanner
+            isFetching={checkinsQuery.isFetching}
+            isError={checkinsQuery.isError}
+          />
+        )}
 
         {/* Month navigator */}
         <View style={styles.monthNav}>
@@ -163,58 +183,75 @@ export default function HistoryScreen() {
           </Pressable>
         </View>
 
-        {/* Day-of-week headers */}
-        <View style={styles.grid}>
-          {DAY_LABELS.map((l) => (
-            <View key={l} style={styles.cell}>
-              <AppText variant="caption" color={theme.colors.textFaint} style={styles.dayHeader}>
-                {l}
-              </AppText>
-            </View>
-          ))}
-
-          {/* Calendar cells */}
-          {loading
-            ? Array.from({ length: 35 }).map((_, i) => (
-                <View key={i} style={styles.cell}>
-                  <Skeleton width={36} height={36} borderRadius={18} />
+        {showFullError ? (
+          <ErrorState
+            title="Couldn't load history"
+            message={errorMsg}
+            retryLabel="Retry"
+            onRetry={() => void checkinsQuery.refetch()}
+          />
+        ) : (
+          <>
+            {/* Day-of-week headers */}
+            <View style={styles.grid}>
+              {DAY_LABELS.map((l) => (
+                <View key={l} style={styles.cell}>
+                  <AppText variant="caption" color={theme.colors.textFaint} style={styles.dayHeader}>
+                    {l}
+                  </AppText>
                 </View>
-              ))
-            : calendar.map((day, i) => (
-                <Pressable
-                  key={i}
-                  style={styles.cell}
-                  onPress={() => void handleDayPress(day)}
-                  disabled={!day.checkin}
-                >
-                  <View style={[styles.dayCircle, getDayCircleStyle(day.status)]}>
-                    {day.date ? (
-                      day.status === "done" ? (
-                        <Check size={13} color={theme.colors.background} strokeWidth={2.5} />
-                      ) : day.status === "rest" ? (
-                        <Moon size={12} color={theme.colors.rest} strokeWidth={1.75} />
-                      ) : (
-                        <AppText
-                          style={[
-                            styles.dayNum,
-                            { color: getDayNumColor(day.status) },
-                          ]}
-                        >
-                          {day.date.slice(-2).replace(/^0/, "")}
-                        </AppText>
-                      )
-                    ) : null}
-                  </View>
-                </Pressable>
               ))}
-        </View>
 
-        {/* Legend */}
-        <View style={styles.legend}>
-          <LegendItem color={theme.colors.success} label="Checked in" />
-          <LegendItem color={theme.colors.rest}    label="Rest day"    icon />
-          <LegendItem color="rgba(255,92,92,0.3)"  label="Missed"      />
-        </View>
+              {/* Calendar cells */}
+              {isInitialLoading
+                ? Array.from({ length: 35 }).map((_, i) => (
+                    <View key={i} style={styles.cell}>
+                      <Skeleton width={36} height={36} borderRadius={18} />
+                    </View>
+                  ))
+                : calendar.map((day, i) => (
+                    <Pressable
+                      key={i}
+                      style={styles.cell}
+                      onPress={() => void handleDayPress(day)}
+                      disabled={!day.checkin}
+                    >
+                      <View style={[styles.dayCircle, getDayCircleStyle(day.status)]}>
+                        {day.date ? (
+                          day.status === "done" ? (
+                            <Check size={13} color={theme.colors.background} strokeWidth={2.5} />
+                          ) : day.status === "rest" ? (
+                            <Moon size={12} color={theme.colors.rest} strokeWidth={1.75} />
+                          ) : (
+                            <AppText
+                              style={[
+                                styles.dayNum,
+                                { color: getDayNumColor(day.status) },
+                              ]}
+                            >
+                              {day.date.slice(-2).replace(/^0/, "")}
+                            </AppText>
+                          )
+                        ) : null}
+                      </View>
+                    </Pressable>
+                  ))}
+            </View>
+
+            {isInitialLoading && isSlowLoading && (
+              <AppText variant="caption" color={theme.colors.textMuted} style={styles.wakingText}>
+                {WAKING_MESSAGE}
+              </AppText>
+            )}
+
+            {/* Legend */}
+            <View style={styles.legend}>
+              <LegendItem color={theme.colors.success} label="Checked in" />
+              <LegendItem color={theme.colors.rest}    label="Rest day"    icon />
+              <LegendItem color="rgba(255,92,92,0.3)"  label="Missed"      />
+            </View>
+          </>
+        )}
       </ScrollView>
 
       {/* Day detail modal */}
@@ -297,8 +334,8 @@ function getDayNumColor(status: DayStatus): string {
 }
 
 const styles = StyleSheet.create({
-  scroll:      { paddingHorizontal: theme.screenPadding, paddingTop: 16, paddingBottom: 32 },
-  title:       { fontSize: 28, marginBottom: 20 },
+  scroll:      { flexGrow: 1, paddingHorizontal: theme.screenPadding, paddingTop: 16, paddingBottom: 32 },
+  title:       { fontSize: 28, marginBottom: 16 },
   monthNav:    { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 16 },
   navBtn:      { padding: 4 },
   monthLabel:  { fontSize: 16 },
@@ -307,6 +344,7 @@ const styles = StyleSheet.create({
   dayHeader:   { fontSize: 10, letterSpacing: 0.5 },
   dayCircle:   { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: "center", justifyContent: "center", borderColor: "transparent" },
   dayNum:      { fontSize: 12, fontFamily: "Inter_500Medium" },
+  wakingText:  { marginTop: 16, textAlign: "center", lineHeight: 20, paddingHorizontal: 12 },
   legend:      { flexDirection: "row", justifyContent: "center", gap: 20, marginTop: 20 },
   legendItem:  { flexDirection: "row", alignItems: "center", gap: 6 },
   legendDot:   { width: 16, height: 16, borderRadius: 8, alignItems: "center", justifyContent: "center" },

@@ -25,13 +25,15 @@ import * as Location from "expo-location";
 import * as FileSystem from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { X, FlipHorizontal2, CheckCircle, RotateCcw, MapPin } from "lucide-react-native";
 
 import { theme } from "../../src/theme";
 import { AppText } from "../../src/components/AppText";
 import { api, ApiError } from "../../src/api/client";
-import { saveCheckinPhoto } from "../../src/lib/checkinStorage";
-import type { CheckinResult } from "../../src/types/api";
+import { getCheckinPhoto, saveCheckinPhoto } from "../../src/lib/checkinStorage";
+import { queryKeys } from "../../src/lib/queryClient";
+import type { CheckinResult, GymSummary } from "../../src/types/api";
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
 
@@ -55,6 +57,7 @@ interface ApiCheckinError {
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
 export default function CheckinScreen() {
+  const queryClient = useQueryClient();
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [phase,       setPhase]      = useState<Phase>(
     cameraPermission?.granted ? "camera" : "permission",
@@ -194,6 +197,10 @@ export default function CheckinScreen() {
       // Delete temp cache file
       try { await FileSystem.deleteAsync(photoUri, { idempotent: true }); } catch {}
 
+      // Refresh cached summary and history
+      void queryClient.invalidateQueries({ queryKey: queryKeys.summary });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.checkinsRoot });
+
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
       // Navigate: milestone celebration if applicable, otherwise home
@@ -207,6 +214,57 @@ export default function CheckinScreen() {
         setPhase("success");
       }
     } catch (err) {
+      // If a retry or lost response caused 409 ALREADY_CHECKED_IN, treat it
+      // as success and refetch the summary instead of showing an error.
+      if (err instanceof ApiError && err.status === 409 && err.code === "ALREADY_CHECKED_IN") {
+        console.warn("[checkin] 409 ALREADY_CHECKED_IN — treating as success and refetching summary");
+        void queryClient.invalidateQueries({ queryKey: queryKeys.checkinsRoot });
+
+        let freshSummary: GymSummary | null = null;
+        try {
+          freshSummary = await queryClient.fetchQuery({
+            queryKey:  queryKeys.summary,
+            queryFn:   () => api.get<GymSummary>("/api/v1/habits/gym/summary"),
+            staleTime: 0,
+          });
+        } catch (summaryErr) {
+          console.warn("[checkin] summary refetch after 409 failed:", String(summaryErr));
+          void queryClient.invalidateQueries({ queryKey: queryKeys.summary });
+        }
+
+        const doneToday = freshSummary?.checkedInToday
+          ? [...freshSummary.week].reverse().find((d) => d.status === "done")?.date ?? null
+          : null;
+
+        if (doneToday) {
+          setCheckinDate(doneToday);
+          try {
+            const existingPhoto = await getCheckinPhoto(doneToday);
+            if (!existingPhoto) {
+              const destDir = FileSystem.documentDirectory + "checkins/";
+              await FileSystem.makeDirectoryAsync(destDir, { intermediates: true });
+              const destPath = destDir + doneToday + ".jpg";
+              await FileSystem.copyAsync({ from: photoUri, to: destPath });
+              await saveCheckinPhoto(doneToday, destPath);
+            }
+          } catch {}
+        }
+
+        try { await FileSystem.deleteAsync(photoUri, { idempotent: true }); } catch {}
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
+        const milestone = freshSummary?.justReachedMilestone;
+        if (milestone) {
+          router.replace({
+            pathname: "/(app)/milestone",
+            params:   { n: String(milestone) },
+          });
+        } else {
+          setPhase("success");
+        }
+        return;
+      }
+
       if (err instanceof ApiError) {
         // Try to parse extra fields from the error response
         const extra = (err as ApiError & { distanceM?: number; radiusM?: number });

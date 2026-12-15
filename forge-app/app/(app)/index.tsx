@@ -1,12 +1,12 @@
-import React, { useCallback, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import {
   RefreshControl,
   ScrollView,
   StyleSheet,
   View,
-  Pressable,
 } from "react-native";
 import { router } from "expo-router";
+import { useIsRestoring, useQuery } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { MapPin } from "lucide-react-native";
 
@@ -16,51 +16,67 @@ import { Screen } from "../../src/components/Screen";
 import { AppText } from "../../src/components/AppText";
 import { Avatar } from "../../src/components/Avatar";
 import { Card } from "../../src/components/Card";
+import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
+import { ErrorState } from "../../src/components/ErrorState";
 import { PrimaryButton } from "../../src/components/PrimaryButton";
 import { Skeleton } from "../../src/components/Skeleton";
 import { StreakRing } from "../../src/components/StreakRing";
 import { WeekStrip } from "../../src/components/WeekStrip";
 import { api, ApiError } from "../../src/api/client";
+import { useSlowLoading } from "../../src/hooks/useSlowLoading";
+import { queryKeys } from "../../src/lib/queryClient";
 import { getMotivationLine } from "../../src/lib/motivation";
 import { firstName, timeGreeting } from "../../src/lib/utils";
 import type { GymSummary } from "../../src/types/api";
 
-// ─── Today's date string (IST-ish, used only for stable motivation line) ──────
+// ─── Today's date string (used only for stable motivation line) ───────────────
 function todayStr(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+const WAKING_MESSAGE =
+  "Waking up the server. The first open after a break can take up to a minute.";
+
 // ─── Main screen ──────────────────────────────────────────────────────────────
 export default function HomeScreen() {
   const { user } = useAuth();
-  const [summary,  setSummary]  = useState<GymSummary | null>(null);
-  const [loading,  setLoading]  = useState(true);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const isRestoring = useIsRestoring();
+  const mountTimeRef = useRef<number>(Date.now());
+  const celebratedRef = useRef<number | null>(null);
 
-  const loadSummary = useCallback(async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const data = await api.get<GymSummary>("/api/v1/habits/gym/summary");
-      setSummary(data);
-      // Celebrate milestone if just reached
-      if (data.justReachedMilestone) {
-        router.push({
-          pathname: "/(app)/milestone",
-          params: { n: String(data.justReachedMilestone) },
-        });
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof ApiError ? err.message : "Could not load your data.",
-      );
-    } finally {
-      setLoading(false);
+  const summaryQuery = useQuery({
+    queryKey: queryKeys.summary,
+    queryFn:  () => api.get<GymSummary>("/api/v1/habits/gym/summary"),
+  });
+
+  const summary = summaryQuery.data;
+  const hasCachedData = summary != null;
+  const isInitialLoading = !hasCachedData && (isRestoring || summaryQuery.isFetching || !summaryQuery.isError);
+  const showFullError = !hasCachedData && !isRestoring && summaryQuery.isError && !summaryQuery.isFetching;
+  const isSlowLoading = useSlowLoading(isInitialLoading, 5_000);
+
+  // Celebrate milestone only on fresh data fetched during this session
+  useEffect(() => {
+    const milestone = summary?.justReachedMilestone;
+    if (
+      milestone &&
+      !summaryQuery.isFetching &&
+      !summaryQuery.isError &&
+      summaryQuery.dataUpdatedAt > mountTimeRef.current &&
+      celebratedRef.current !== milestone
+    ) {
+      celebratedRef.current = milestone;
+      router.push({
+        pathname: "/(app)/milestone",
+        params: { n: String(milestone) },
+      });
     }
-  }, []);
-
-  // Load on mount
-  React.useEffect(() => { void loadSummary(); }, [loadSummary]);
+  }, [
+    summary?.justReachedMilestone,
+    summaryQuery.isFetching,
+    summaryQuery.isError,
+    summaryQuery.dataUpdatedAt,
+  ]);
 
   const handleCheckin = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -70,6 +86,10 @@ export default function HomeScreen() {
   const handleSetLocation = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     router.push("/(app)/set-gym-location");
+  };
+
+  const handleRetry = () => {
+    void summaryQuery.refetch();
   };
 
   const today = todayStr();
@@ -84,11 +104,10 @@ export default function HomeScreen() {
 
   // ── Determine action button state ─────────────────────────────────────────
   const actionState: "checkin" | "done" | "rest" | "no-location" | "loading" =
-    loading           ? "loading"
-    : !summary        ? "loading"
-    : !summary.hasLocation       ? "no-location"
-    : summary.todayIsRestDay     ? "rest"
-    : summary.checkedInToday     ? "done"
+    !summary                 ? "loading"
+    : !summary.hasLocation   ? "no-location"
+    : summary.todayIsRestDay ? "rest"
+    : summary.checkedInToday ? "done"
     : "checkin";
 
   const ACTION_LABEL: Record<typeof actionState, string> = {
@@ -99,6 +118,11 @@ export default function HomeScreen() {
     "loading":     "Loading…",
   };
 
+  const errorMsg =
+    summaryQuery.error instanceof ApiError
+      ? summaryQuery.error.message
+      : "Could not load your data.";
+
   return (
     <Screen>
       <ScrollView
@@ -106,14 +130,14 @@ export default function HomeScreen() {
         contentContainerStyle={styles.scroll}
         refreshControl={
           <RefreshControl
-            refreshing={loading}
-            onRefresh={loadSummary}
+            refreshing={hasCachedData && summaryQuery.isRefetching}
+            onRefresh={handleRetry}
             tintColor={theme.colors.accent}
             colors={[theme.colors.accent]}
           />
         }
       >
-        {/* ── Header ───────────────────────────────────────────────────── */}
+        {/* ── Header (never blocked on network) ────────────────────────── */}
         <View style={styles.header}>
           <View>
             <AppText variant="captionMedium" color={theme.colors.textFaint}>
@@ -124,27 +148,39 @@ export default function HomeScreen() {
           <Avatar uri={user?.avatarUrl} name={user?.name} size={42} />
         </View>
 
-        {/* ── Error state ──────────────────────────────────────────────── */}
-        {errorMsg && !loading && (
-          <Card style={styles.errorCard}>
-            <AppText variant="bodySemiBold" color={theme.colors.danger}>
-              Couldn't load data
-            </AppText>
-            <AppText variant="body" color={theme.colors.textMuted} style={styles.errorBody}>
-              {errorMsg}
-            </AppText>
-            <Pressable style={styles.retryBtn} onPress={() => void loadSummary()}>
-              <AppText variant="bodySemiBold" color={theme.colors.accent}>Retry</AppText>
-            </Pressable>
-          </Card>
+        {/* ── Subtle cache status banner (only when cached data exists) ── */}
+        {hasCachedData && (
+          <CacheStatusBanner
+            isFetching={summaryQuery.isFetching}
+            isError={summaryQuery.isError}
+          />
         )}
 
-        {/* ── Loading skeleton ─────────────────────────────────────────── */}
-        {loading && !summary && (
+        {/* ── Full error state (only when no cache & all retries failed) ─ */}
+        {showFullError && (
+          <ErrorState
+            title="Couldn't load data"
+            message={errorMsg}
+            retryLabel="Retry"
+            onRetry={handleRetry}
+          />
+        )}
+
+        {/* ── Loading skeleton (no cached data yet) ────────────────────── */}
+        {isInitialLoading && (
           <View style={styles.skeletonWrap}>
             <Skeleton width={220} height={220} borderRadius={110} style={styles.ringSkelly} />
             <Skeleton width={200} height={18} borderRadius={9}  style={{ marginTop: 24 }} />
             <Skeleton width={280} height={56} borderRadius={18} style={{ marginTop: 32 }} />
+            {isSlowLoading && (
+              <AppText
+                variant="caption"
+                color={theme.colors.textMuted}
+                style={styles.wakingText}
+              >
+                {WAKING_MESSAGE}
+              </AppText>
+            )}
           </View>
         )}
 
@@ -207,21 +243,23 @@ export default function HomeScreen() {
         )}
 
         {/* ── Action button ────────────────────────────────────────────── */}
-        <View style={styles.actionWrap}>
-          {actionState === "no-location" ? (
-            <PrimaryButton onPress={handleSetLocation} icon={<MapPin size={18} color="#fff" strokeWidth={1.75} />}>
-              {ACTION_LABEL["no-location"]}
-            </PrimaryButton>
-          ) : (
-            <PrimaryButton
-              onPress={actionState === "checkin" ? handleCheckin : () => {}}
-              loading={actionState === "loading"}
-              disabled={actionState === "done" || actionState === "rest"}
-            >
-              {ACTION_LABEL[actionState]}
-            </PrimaryButton>
-          )}
-        </View>
+        {!showFullError && (
+          <View style={styles.actionWrap}>
+            {actionState === "no-location" ? (
+              <PrimaryButton onPress={handleSetLocation} icon={<MapPin size={18} color="#fff" strokeWidth={1.75} />}>
+                {ACTION_LABEL["no-location"]}
+              </PrimaryButton>
+            ) : (
+              <PrimaryButton
+                onPress={actionState === "checkin" ? handleCheckin : () => {}}
+                loading={actionState === "loading"}
+                disabled={actionState === "done" || actionState === "rest"}
+              >
+                {ACTION_LABEL[actionState]}
+              </PrimaryButton>
+            )}
+          </View>
+        )}
 
         <View style={{ height: 24 }} />
       </ScrollView>
@@ -240,6 +278,7 @@ function StatCard({ label, value }: { label: string; value: string }) {
 
 const styles = StyleSheet.create({
   scroll: {
+    flexGrow:          1,
     paddingHorizontal: theme.screenPadding,
     paddingTop:        16,
   },
@@ -247,7 +286,7 @@ const styles = StyleSheet.create({
     flexDirection:  "row",
     justifyContent: "space-between",
     alignItems:     "center",
-    marginBottom:   32,
+    marginBottom:   20,
   },
   skeletonWrap: {
     alignItems: "center",
@@ -256,6 +295,12 @@ const styles = StyleSheet.create({
   },
   ringSkelly: {
     alignSelf: "center",
+  },
+  wakingText: {
+    marginTop: 12,
+    textAlign: "center",
+    lineHeight: 20,
+    maxWidth: 280,
   },
   hero: {
     alignItems: "center",
@@ -303,15 +348,5 @@ const styles = StyleSheet.create({
   },
   actionWrap: {
     marginTop: 8,
-  },
-  errorCard: {
-    marginBottom: 20,
-    gap: 8,
-  },
-  errorBody: {
-    lineHeight: 20,
-  },
-  retryBtn: {
-    marginTop: 4,
   },
 });

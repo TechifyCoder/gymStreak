@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { Stack } from "expo-router";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useFonts } from "expo-font";
 import {
@@ -15,6 +15,14 @@ import {
 import * as SplashScreen from "expo-splash-screen";
 import { GoogleSignin } from "@react-native-google-signin/google-signin";
 import { AuthProvider } from "../src/auth/AuthContext";
+import { warmUpServer } from "../src/api/client";
+import {
+  APP_VERSION,
+  CACHE_MAX_AGE_MS,
+  asyncStoragePersister,
+  queryClient,
+  shouldPersistQuery,
+} from "../src/lib/queryClient";
 
 // Prevent the native splash from hiding until we're ready
 SplashScreen.preventAutoHideAsync();
@@ -25,15 +33,6 @@ GoogleSignin.configure({
   scopes: ["profile", "email"],
 });
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: 1,
-      staleTime: 30_000,
-    },
-  },
-});
-
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
     Sora_700Bold,
@@ -42,6 +41,11 @@ export default function RootLayout() {
     Inter_500Medium,
     Inter_600SemiBold,
   });
+
+  useEffect(() => {
+    // Fire-and-forget warm-up before login finishes (70s timeout, errors ignored)
+    warmUpServer();
+  }, []);
 
   useEffect(() => {
     // Hide splash once fonts loaded (or failed — still show the app)
@@ -55,7 +59,17 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-      <QueryClientProvider client={queryClient}>
+      <PersistQueryClientProvider
+        client={queryClient}
+        persistOptions={{
+          persister: asyncStoragePersister,
+          maxAge: CACHE_MAX_AGE_MS,
+          buster: APP_VERSION,
+          dehydrateOptions: {
+            shouldDehydrateQuery: shouldPersistQuery,
+          },
+        }}
+      >
         <AuthProvider>
           <Stack screenOptions={{ headerShown: false, animation: "fade" }}>
             <Stack.Screen name="index" />
@@ -63,7 +77,7 @@ export default function RootLayout() {
             <Stack.Screen name="(app)" />
           </Stack>
         </AuthProvider>
-      </QueryClientProvider>
+      </PersistQueryClientProvider>
     </GestureHandlerRootView>
   );
 }
