@@ -137,6 +137,30 @@ export function mapCheckinError(err: unknown): MappedCheckinError {
           message: "Today is a rest day. No check-in needed.",
           isNetwork: false,
         };
+      case "SYNC_TOO_LATE":
+        return {
+          code: "SYNC_TOO_LATE",
+          message: "This check-in came too late to count",
+          isNetwork: false,
+        };
+      case "BAD_TIMES":
+        return {
+          code: "BAD_TIMES",
+          message: "Check-in times were invalid.",
+          isNetwork: false,
+        };
+      case "BAD_PAYLOAD":
+        return {
+          code: "BAD_PAYLOAD",
+          message: "Check-in data was incomplete.",
+          isNetwork: false,
+        };
+      case "NOT_COMPLETED":
+        return {
+          code: "NOT_COMPLETED",
+          message: "This workout was not completed in time.",
+          isNetwork: false,
+        };
     }
   }
 

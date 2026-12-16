@@ -42,6 +42,11 @@ export function setUnauthorizedHandler(fn: () => void): void {
   _onUnauthorized = fn;
 }
 
+let _onLiveSuccess: (() => void) | undefined;
+export function setOnLiveSuccessHandler(fn: () => void): void {
+  _onLiveSuccess = fn;
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function sleep(ms: number): Promise<void> {
@@ -148,6 +153,10 @@ async function executeRequest<T>(path: string, init: RequestInit): Promise<T> {
           remainingSeconds: err.error?.remainingSeconds,
         },
       );
+    }
+
+    if (path !== "/api/v1/habits/gym/checkin/offline" && path !== "/health/db") {
+      try { _onLiveSuccess?.(); } catch { }
     }
 
     return json as T;

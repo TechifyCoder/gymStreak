@@ -106,12 +106,15 @@ export function buildReminderSnapshot(
   badges?: BadgesResponse | null,
   habit?: GymHabit | null,
   stats?: StatsResponse | null,
+  offlineCompletedToday = false,
 ): ReminderSnapshot | null {
   if (!summary) return null;
 
   // Prefer server date from week strip when unambiguous, else format current IST date
-  const todayStatus: TodayCheckinStatus =
+  const serverTodayStatus: TodayCheckinStatus =
     summary.todayStatus ?? (summary.checkedInToday ? "completed" : "none");
+  const todayStatus: TodayCheckinStatus =
+    offlineCompletedToday ? "completed" : serverTodayStatus;
   const isCompletedToday = todayStatus === "completed";
 
   const todayEntry = summary.week?.find((d) => d.status === "today")?.date;

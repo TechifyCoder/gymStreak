@@ -120,3 +120,46 @@ export function studyUsualStartTimeLine(avgStartMinutes: number | null): string 
 export function studiedTodayShareLine(seconds: number): string {
   return `Studied ${formatStudyDuration(seconds)} today`;
 }
+
+// ─── Graph captions (C2b) ────────────────────────────────────────────────────
+
+export const MONTHS_GRAPH_CAPTION =
+  "Each bar is one month. A full bar means every gym day.";
+
+export function statsUnlockLine(daysDone: number): string {
+  const safe = Math.max(0, Math.floor(daysDone));
+  return `Your graphs appear after 7 days. ${safe} ${dayWord(safe)} so far.`;
+}
+
+export function monthBarLabel(
+  done: number,
+  scheduled: number,
+  isCurrent: boolean,
+): string {
+  if (scheduled <= 0) return "0 gym days";
+  return isCurrent ? `${done} of ${scheduled} so far` : `${done} of ${scheduled}`;
+}
+
+export function usualTimeBucketLine(
+  buckets: { morning: number; afternoon: number; evening: number; night: number } | undefined,
+): string | null {
+  if (!buckets) return null;
+  const total = buckets.morning + buckets.afternoon + buckets.evening + buckets.night;
+  if (total < 7) return null;
+
+  const entries: Array<{ name: string; count: number }> = [
+    { name: "morning", count: buckets.morning },
+    { name: "afternoon", count: buckets.afternoon },
+    { name: "evening", count: buckets.evening },
+    { name: "night", count: buckets.night },
+  ];
+  let best = entries[0]!;
+  for (const e of entries) {
+    if (e.count > best.count) best = e;
+  }
+  return `You usually go in the ${best.name}.`;
+}
+
+export function studyGoalLast14Line(goalDays: number, totalDays = 14): string {
+  return `You reached your goal on ${goalDays} of the last ${totalDays} ${dayWord(totalDays)}.`;
+}

@@ -21,22 +21,17 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { useIsRestoring, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Minus,
-  Shield,
-  X,
-} from "lucide-react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { AppText } from "../../src/components/AppText";
 import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
+import { DayCell, getCircleCellDiameter } from "../../src/components/DayCell";
 import { ErrorState } from "../../src/components/ErrorState";
 import { Screen } from "../../src/components/Screen";
 import { Skeleton } from "../../src/components/Skeleton";
@@ -177,6 +172,8 @@ function statusA11yLabel(
 
 export default function HistoryScreen() {
   const params = useLocalSearchParams<{ habit?: string }>();
+  const { width: screenWidth } = useWindowDimensions();
+  const cellDiameter = getCircleCellDiameter(screenWidth);
   const queryClient = useQueryClient();
   const isRestoring = useIsRestoring();
   const initialMonth = useMemo(() => currentMonthIST(), []);
@@ -337,10 +334,10 @@ export default function HistoryScreen() {
             accessibilityLabel="Previous month"
             accessibilityState={{ disabled: !canGoPrev }}
           >
-            <ChevronLeft
-              size={22}
+            <Ionicons
+              name="chevron-back-outline"
+              size={24}
               color={canGoPrev ? theme.colors.text : theme.colors.textFaint}
-              strokeWidth={1.75}
             />
           </Pressable>
 
@@ -356,10 +353,10 @@ export default function HistoryScreen() {
             accessibilityLabel="Next month"
             accessibilityState={{ disabled: !canGoNext }}
           >
-            <ChevronRight
-              size={22}
+            <Ionicons
+              name="chevron-forward-outline"
+              size={24}
               color={canGoNext ? theme.colors.text : theme.colors.textFaint}
-              strokeWidth={1.75}
             />
           </Pressable>
         </View>
@@ -380,64 +377,68 @@ export default function HistoryScreen() {
           />
         ) : (
           <Animated.View style={{ opacity: fadeAnim }} {...panResponder.panHandlers}>
-            {/* Weekday row (Monday first) */}
-            <View style={styles.grid}>
+            {/* Weekday row (Monday first) matching exact cell diameter & 8px gap */}
+            <View style={[styles.weekdayRow, { width: cellDiameter * 7 + 8 * 6 }]}>
               {WEEKDAY_HEADERS.map((label, idx) => (
-                <View key={idx} style={styles.headerCell}>
-                  <AppText variant="caption" color={theme.colors.textFaint} style={styles.weekdayText}>
+                <View key={idx} style={{ width: cellDiameter, alignItems: "center" }}>
+                  <AppText variant="caption" color={theme.colors.textMuted} style={styles.weekdayText}>
                     {label}
                   </AppText>
                 </View>
               ))}
+            </View>
+            <View style={[styles.grid, { width: cellDiameter * 7 + 8 * 6 }]}>
 
-              {/* Calendar cells */}
+              {/* Calendar cells (circular DayCell shared with WeekStrip) */}
               {isInitialLoading
                 ? Array.from({ length: 35 }).map((_, i) => (
-                    <View key={i} style={styles.cellWrap}>
-                      <Skeleton width={44} height={48} borderRadius={theme.radius.md} />
+                    <View key={i} style={[styles.cellWrap, { width: cellDiameter }]}>
+                      <Skeleton
+                        width={cellDiameter}
+                        height={cellDiameter}
+                        borderRadius={theme.radius.full}
+                      />
                     </View>
                   ))
                 : [
                     ...Array.from({ length: padCount }).map((_, idx) => (
-                      <View key={`pad-${idx}`} style={styles.cellWrap} />
+                      <View
+                        key={`pad-${idx}`}
+                        style={[styles.cellWrap, { width: cellDiameter, height: Math.max(44, cellDiameter) }]}
+                      />
                     )),
                     ...days.map((day) => {
                       const isToday = day.date === todayIST;
                       const isTodayPending = isToday && Boolean(data?.todayPending);
+                      const isSelected = selectedDay?.date === day.date;
                       const cellStatus: HistoryDayStatus =
                         habit === "study" && day.status === "rest" ? "none" : day.status;
                       const dayNum = String(Number(day.date.slice(-2)));
                       return (
-                        <View key={day.date} style={styles.cellWrap}>
-                          <Pressable
-                            style={[
-                              styles.cell,
-                              getCellStyle(cellStatus),
-                              isToday && styles.todayRing,
-                            ]}
-                            onPress={() => handleDayPress(day)}
-                            accessibilityRole="button"
-                            accessibilityLabel={statusA11yLabel(
-                              { ...day, status: cellStatus },
-                              habit,
-                              isToday,
-                              isTodayPending,
-                            )}
-                          >
-                            <AppText
-                              variant="captionMedium"
-                              style={[
-                                styles.cellNumber,
-                                { color: getDayNumberColor(cellStatus, isToday) },
-                              ]}
-                            >
-                              {dayNum}
-                            </AppText>
-                            <View style={styles.cueSlot}>
-                              {renderStatusCue(cellStatus, isTodayPending)}
-                            </View>
-                          </Pressable>
-                        </View>
+                        <Pressable
+                          key={day.date}
+                          style={[
+                            styles.cellWrap,
+                            { width: cellDiameter, minHeight: Math.max(44, cellDiameter) },
+                          ]}
+                          onPress={() => handleDayPress(day)}
+                          accessibilityRole="button"
+                          accessibilityLabel={statusA11yLabel(
+                            { ...day, status: cellStatus },
+                            habit,
+                            isToday,
+                            isTodayPending,
+                          )}
+                        >
+                          <DayCell
+                            status={cellStatus}
+                            diameter={cellDiameter}
+                            dayNumber={dayNum}
+                            isToday={isToday}
+                            isTodayPending={isTodayPending}
+                            isSelected={isSelected}
+                          />
+                        </Pressable>
                       );
                     }),
                   ]}
@@ -455,32 +456,32 @@ export default function HistoryScreen() {
               </AppText>
             )}
 
-            {/* Legend row (color + non-color cue; no Rest for Study) */}
+            {/* Legend row (circle swatches with shape cues; no Rest for Study) */}
             <View style={styles.legend}>
               <LegendItem
                 bg={theme.colors.success}
                 border={theme.colors.success}
                 label="Done"
-                icon={<Check size={10} color={theme.colors.background} strokeWidth={2.5} />}
+                icon={<Ionicons name="checkmark" size={12} color={theme.colors.background} />}
               />
               <LegendItem
-                bg={theme.colors.graceSoft}
+                bg="transparent"
                 border={theme.colors.grace}
                 label={LABELS.freePass}
-                icon={<Shield size={10} color={theme.colors.grace} strokeWidth={1.75} />}
+                icon={<AppText style={[styles.legendGlyph, { color: theme.colors.grace }]}>G</AppText>}
               />
               <LegendItem
-                bg={theme.colors.missedSoft}
+                bg="transparent"
                 border={theme.colors.missedLine}
                 label="Missed"
-                icon={<X size={10} color={theme.colors.missed} strokeWidth={2.25} />}
+                icon={<View style={styles.legendDot} />}
               />
               {habit === "gym" && (
                 <LegendItem
-                  bg={theme.colors.surfaceRaised}
+                  bg="transparent"
                   border={theme.colors.border}
                   label="Rest"
-                  icon={<Minus size={10} color={theme.colors.textMuted} strokeWidth={2.25} />}
+                  icon={<Ionicons name="remove-outline" size={12} color={theme.colors.textMuted} />}
                 />
               )}
             </View>
@@ -560,62 +561,6 @@ export default function HistoryScreen() {
   );
 }
 
-function renderStatusCue(status: HistoryDayStatus, isTodayPending: boolean): React.ReactNode {
-  if (isTodayPending) {
-    return <View style={styles.pendingDot} />;
-  }
-  switch (status) {
-    case "done":
-      return <Check size={12} color={theme.colors.background} strokeWidth={2.6} />;
-    case "grace":
-      return <Shield size={11} color={theme.colors.grace} strokeWidth={1.75} />;
-    case "missed":
-      return <X size={11} color={theme.colors.missed} strokeWidth={2.25} />;
-    case "rest":
-      return <Minus size={11} color={theme.colors.textMuted} strokeWidth={2.25} />;
-    case "none":
-      return null;
-  }
-}
-
-function getCellStyle(status: HistoryDayStatus): object {
-  switch (status) {
-    case "done":
-      return {
-        backgroundColor: theme.colors.success,
-        borderColor:     theme.colors.success,
-      };
-    case "grace":
-      return {
-        backgroundColor: theme.colors.graceSoft,
-        borderColor:     theme.colors.grace,
-      };
-    case "missed":
-      return {
-        backgroundColor: theme.colors.missedSoft,
-        borderColor:     theme.colors.missedLine,
-      };
-    case "rest":
-      return {
-        backgroundColor: theme.colors.surfaceRaised,
-        borderColor:     theme.colors.border,
-      };
-    case "none":
-      return {
-        backgroundColor: "transparent",
-        borderColor:     "transparent",
-      };
-  }
-}
-
-function getDayNumberColor(status: HistoryDayStatus, isToday: boolean): string {
-  if (status === "done") return theme.colors.background;
-  if (status === "grace") return theme.colors.grace;
-  if (status === "missed") return theme.colors.missed;
-  if (status === "rest") return theme.colors.textMuted;
-  return isToday ? theme.colors.text : theme.colors.textFaint;
-}
-
 function LegendItem({
   bg,
   border,
@@ -674,11 +619,11 @@ const styles = StyleSheet.create({
     marginBottom:    16,
   },
   segmentBtn: {
-    flex:            1,
-    minHeight:       40,
-    borderRadius:    theme.radius.full,
-    alignItems:      "center",
-    justifyContent:  "center",
+    flex:           1,
+    minHeight:      44,
+    borderRadius:   theme.radius.full,
+    alignItems:     "center",
+    justifyContent: "center",
   },
   segmentBtnActive: {
     backgroundColor: theme.colors.accentSoft,
@@ -703,60 +648,29 @@ const styles = StyleSheet.create({
     opacity: 0.4,
   },
   monthTitle: {
-    fontFamily: theme.fonts.heading,
-    fontSize:   18,
+    fontFamily: theme.fonts.headingSemi,
+    fontSize:   theme.fontSize.title,
     color:      theme.colors.text,
+  },
+  weekdayRow: {
+    flexDirection:  "row",
+    alignSelf:      "center",
+    gap:            8,
+    marginBottom:   8,
   },
   grid: {
     flexDirection: "row",
     flexWrap:      "wrap",
-  },
-  headerCell: {
-    width:          `${100 / 7}%`,
-    alignItems:     "center",
-    paddingBottom:  8,
+    alignSelf:     "center",
+    gap:           8,
   },
   weekdayText: {
-    fontFamily:    theme.fonts.bodySemiBold,
-    fontSize:      11,
-    letterSpacing: 0.5,
+    fontFamily: theme.fonts.bodySemiBold,
+    fontSize:   theme.fontSize.caption,
   },
   cellWrap: {
-    width:             `${100 / 7}%`,
-    padding:           2,
-    alignItems:        "center",
-    justifyContent:    "center",
-  },
-  cell: {
-    width:          "100%",
-    minHeight:      48,
-    borderRadius:   theme.radius.md,
-    borderWidth:    1,
     alignItems:     "center",
     justifyContent: "center",
-    paddingVertical: 4,
-    gap:            2,
-  },
-  todayRing: {
-    borderWidth: 2,
-    borderColor: theme.colors.accent,
-  },
-  cellNumber: {
-    fontSize:           12,
-    lineHeight:         14,
-    fontVariant:        ["tabular-nums"],
-    includeFontPadding: false,
-  },
-  cueSlot: {
-    height:         12,
-    alignItems:     "center",
-    justifyContent: "center",
-  },
-  pendingDot: {
-    width:           6,
-    height:          6,
-    borderRadius:    3,
-    backgroundColor: theme.colors.accent,
   },
   wakingText: {
     marginTop:         16,
@@ -765,53 +679,65 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   emptyText: {
-    marginTop: 18,
+    marginTop: 16,
     textAlign: "center",
   },
   legend: {
-    flexDirection:  "row",
-    flexWrap:       "wrap",
-    justifyContent: "space-between",
-    marginTop:      20,
+    flexDirection:     "row",
+    flexWrap:          "wrap",
+    justifyContent:    "space-between",
+    marginTop:         24,
     paddingHorizontal: 4,
-    gap:            12,
+    gap:               12,
   },
   legendItem: {
     flexDirection: "row",
     alignItems:    "center",
-    gap:           6,
+    gap:           8,
   },
   legendIcon: {
-    width:          18,
-    height:         18,
-    borderRadius:   6,
-    borderWidth:    1,
+    width:          20,
+    height:         20,
+    borderRadius:   theme.radius.full,
+    borderWidth:    1.5,
     alignItems:     "center",
     justifyContent: "center",
+  },
+  legendGlyph: {
+    fontFamily:         theme.fonts.bodySemiBold,
+    fontSize:           theme.fontSize.caption,
+    lineHeight:         14,
+    includeFontPadding: false,
+  },
+  legendDot: {
+    width:           5,
+    height:          5,
+    borderRadius:    theme.radius.full,
+    backgroundColor: theme.colors.missed,
   },
   statsRow: {
     flexDirection: "row",
     gap:           8,
-    marginTop:     20,
+    marginTop:     24,
   },
   statCard: {
-    flex:            1,
-    backgroundColor: theme.colors.surface,
-    borderRadius:    theme.radius.lg,
-    borderWidth:     1,
-    borderColor:     theme.colors.border,
-    paddingVertical: 14,
-    paddingHorizontal: 6,
-    alignItems:      "center",
-    gap:             4,
+    flex:              1,
+    backgroundColor:   theme.colors.surface,
+    borderRadius:      theme.radius.xl,
+    borderWidth:       1,
+    borderColor:       theme.colors.border,
+    paddingVertical:   16,
+    paddingHorizontal: 8,
+    alignItems:        "center",
+    gap:               4,
   },
   statValue: {
-    fontFamily:  theme.fonts.heading,
-    fontSize:    20,
+    fontFamily:  theme.fonts.headingSemi,
+    fontSize:    theme.fontSize.title,
     fontVariant: ["tabular-nums"],
   },
   statValueCompact: {
-    fontSize: 13,
+    fontSize: theme.fontSize.caption,
   },
   sheetBackdrop: {
     flex:            1,
@@ -834,7 +760,7 @@ const styles = StyleSheet.create({
   sheetHandle: {
     width:           40,
     height:          4,
-    borderRadius:    2,
+    borderRadius:    theme.radius.full,
     backgroundColor: theme.colors.border,
     marginBottom:    8,
   },

@@ -8,7 +8,6 @@ import {
 import { LinearGradient } from "expo-linear-gradient";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
-import { Flame } from "lucide-react-native";
 import * as Haptics from "expo-haptics";
 import {
   GoogleSignin,
@@ -20,6 +19,7 @@ import { router } from "expo-router";
 
 import { theme } from "../../src/theme";
 import { AppText } from "../../src/components/AppText";
+import { ForgeLogo } from "../../src/components/ForgeLogo";
 import { GoogleIcon } from "../../src/components/icons/GoogleIcon";
 import { ApiError } from "../../src/api/client";
 import { useAuth } from "../../src/auth/AuthContext";
@@ -187,9 +187,7 @@ export default function LoginScreen() {
       >
         {/* Logo mark */}
         <View style={styles.logoWrap}>
-          <View style={styles.logoBox}>
-            <Flame size={34} color={theme.colors.accent} strokeWidth={1.75} />
-          </View>
+          <ForgeLogo size={112} showRing />
         </View>
 
         {/* Wordmark */}
@@ -332,23 +330,7 @@ const styles = StyleSheet.create({
     paddingTop:     40,
   },
   logoWrap: {
-    marginBottom: 8,
-  },
-  logoBox: {
-    width:           76,
-    height:          76,
-    borderRadius:    26,
-    backgroundColor: theme.colors.accentSoft,
-    borderWidth:     1,
-    borderColor:     "rgba(255,122,26,0.28)",
-    alignItems:      "center",
-    justifyContent:  "center",
-    // Subtle glow
-    shadowColor:     theme.colors.accent,
-    shadowOffset:    { width: 0, height: 0 },
-    shadowOpacity:   0.3,
-    shadowRadius:    24,
-    elevation:       8,
+    marginBottom: 4,
   },
   wordmark: {
     letterSpacing: 8,

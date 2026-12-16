@@ -1,15 +1,8 @@
 /**
- * Stats screen — powered by GET /api/v1/habits/gym/stats.
+ * Stats screen — graph-first view for Gym and Study with very little text.
  *
  * Route: app/(app)/stats.tsx
- * Features:
- * - Persisted offline-ready cache via useStats() + CacheStatusBanner + pull-to-refresh
- * - Friendly unlock card when hasEnoughData is false (and nothing else)
- * - Consistency (30d) with thin progress bar + Total check-ins
- * - Current streak (ember) + Best streak (green, matching v1.2)
- * - This week pills + Last week summary
- * - Insight cards (Average check-in time, Best day), hidden when null
- * - Last 6 months bars drawn with plain Views (highest ratio in green)
+ * Uses pure presentational components under src/components/graphs/ and C2a stats fields.
  */
 import React, { useEffect, useMemo, useState } from "react";
 import {
@@ -19,66 +12,60 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { router, useLocalSearchParams } from "expo-router";
 import { useIsRestoring } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { ChevronLeft, Clock, CalendarDays, BarChart3 } from "lucide-react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { AppText } from "../../src/components/AppText";
 import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
 import { ErrorState } from "../../src/components/ErrorState";
+import { CircleGrid } from "../../src/components/graphs/CircleGrid";
+import { CircleRow } from "../../src/components/graphs/CircleRow";
+import { HBarList } from "../../src/components/graphs/HBarList";
+import { VBarChart } from "../../src/components/graphs/VBarChart";
 import { Screen } from "../../src/components/Screen";
 import { Skeleton } from "../../src/components/Skeleton";
 import {
   LABELS,
+  MONTHS_GRAPH_CAPTION,
   bestDayLine,
-  buildingStatsLine,
   daysShowedUpLine,
-  formatStudyDuration,
-  lastWeekLine,
+  monthBarLabel,
+  statsUnlockLine,
   thisWeekLine,
-  usualTimeLine,
+  usualTimeBucketLine,
 } from "../../src/copy/insights";
 import { todayDateIST } from "../../src/hooks/useMonthHistory";
 import { useSlowLoading } from "../../src/hooks/useSlowLoading";
 import { useStats } from "../../src/hooks/useStats";
-import { computeStudyInsights } from "../../src/study/computeStudyInsights";
+import { StudyStatsView } from "../../src/study/StudyStatsView";
 import { useStudySessions, useStudySummary } from "../../src/study/useStudySummary";
 import { theme } from "../../src/theme";
-import type { HistoryHabit, StatsMonthlyEntry, StatsResponse } from "../../src/types/api";
+import type { HistoryHabit, StatsResponse } from "../../src/types/api";
 
 const WAKING_MESSAGE =
   "Waking up the server. The first open after a break can take up to a minute.";
 
-const MONTH_NAMES = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
+const MONTH_SHORT = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ] as const;
 
-const WEEKDAY_NAMES = [
-  "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+const WEEKDAY_SHORT = ["M", "T", "W", "T", "F", "S", "S"] as const;
+const WEEKDAY_FULL = [
+  "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
 ] as const;
 
-const MAX_BAR_HEIGHT = 112;
-
-function formatMinutes12h(totalMinutes: number): string {
-  const clamped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
-  const h24 = Math.floor(clamped / 60);
-  const m = clamped % 60;
-  const period = h24 >= 12 ? "PM" : "AM";
-  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-  return `${h12}:${String(m).padStart(2, "0")} ${period}`;
+function weekdayMondayIndex(dateStr: string): number {
+  const [y, m, d] = dateStr.split("-").map(Number) as [number, number, number];
+  const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return wd === 0 ? 6 : wd - 1;
 }
 
-function monthIndexFromKey(monthKey: string): number {
-  const monthPart = Number(monthKey.split("-")[1]);
-  if (!Number.isFinite(monthPart)) return 0;
-  return Math.max(0, Math.min(11, monthPart - 1));
-}
-
-function dayWord(count: number): string {
-  return count === 1 ? "day" : "days";
+function shortMonthName(monthKey: string): string {
+  const idx = Number(monthKey.split("-")[1]) - 1;
+  return MONTH_SHORT[Math.max(0, Math.min(11, idx))] ?? monthKey;
 }
 
 export default function StatsScreen() {
@@ -97,19 +84,14 @@ export default function StatsScreen() {
   const statsQuery = useStats();
   const studySummaryQuery = useStudySummary();
   const studySessionsQuery = useStudySessions();
-
-  const data = statsQuery.data;
-  const studySummary = studySummaryQuery.data;
-  const studySessions = studySessionsQuery.data?.sessions ?? [];
   const todayIST = useMemo(() => todayDateIST(), []);
 
-  const studyInsights = useMemo(
-    () => computeStudyInsights({ sessions: studySessions, summary: studySummary, todayIST }),
-    [studySessions, studySummary, todayIST],
-  );
-
   const isStudy = habit === "study";
-  const hasCachedData = isStudy ? studySummary != null : data != null;
+  const gymData = statsQuery.data;
+  const studySummary = studySummaryQuery.data;
+  const studySessions = studySessionsQuery.data?.sessions ?? [];
+
+  const hasCachedData = isStudy ? studySummary != null : gymData != null;
   const activeFetching = isStudy
     ? studySummaryQuery.isFetching || studySessionsQuery.isFetching
     : statsQuery.isFetching;
@@ -121,11 +103,6 @@ export default function StatsScreen() {
   const showFullError =
     !hasCachedData && !isRestoring && activeError && !activeFetching;
   const isSlowLoading = useSlowLoading(isInitialLoading, 5_000);
-
-  const handleBack = () => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    router.back();
-  };
 
   const handleRefresh = () => {
     if (isStudy) {
@@ -152,16 +129,17 @@ export default function StatsScreen() {
         {/* Header */}
         <View style={styles.header}>
           <Pressable
-            onPress={handleBack}
+            onPress={() => {
+              void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              router.back();
+            }}
             style={styles.backBtn}
             accessibilityRole="button"
             accessibilityLabel="Go back"
           >
-            <ChevronLeft size={22} color={theme.colors.text} strokeWidth={1.75} />
+            <Ionicons name="chevron-back-outline" size={24} color={theme.colors.text} />
           </Pressable>
-          <AppText variant="titleLg" style={styles.title}>
-            Stats
-          </AppText>
+          <AppText style={styles.screenTitle}>Stats</AppText>
           <View style={styles.headerSpacer} />
         </View>
 
@@ -182,7 +160,7 @@ export default function StatsScreen() {
                 accessibilityState={{ selected: active }}
               >
                 <AppText
-                  variant="bodySemiBold"
+                  style={styles.segmentText}
                   color={active ? theme.colors.accent : theme.colors.textMuted}
                 >
                   {item === "gym" ? "Gym" : "Study"}
@@ -193,10 +171,7 @@ export default function StatsScreen() {
         </View>
 
         {hasCachedData && (
-          <CacheStatusBanner
-            isFetching={activeFetching}
-            isError={activeError}
-          />
+          <CacheStatusBanner isFetching={activeFetching} isError={activeError} />
         )}
 
         {showFullError && (
@@ -208,289 +183,203 @@ export default function StatsScreen() {
           />
         )}
 
-        {isInitialLoading && (
-          <StatsSkeleton showWakingText={isSlowLoading} />
-        )}
+        {isInitialLoading && <StatsSkeleton showWakingText={isSlowLoading} />}
 
-        {!isStudy && data && !data.hasEnoughData && (
+        {!isStudy && gymData && !gymData.hasEnoughData && (
           <View style={styles.unlockCard}>
             <View style={styles.unlockIcon}>
-              <BarChart3 size={28} color={theme.colors.accent} strokeWidth={1.75} />
+              <Ionicons name="stats-chart-outline" size={24} color={theme.colors.accent} />
             </View>
-            <AppText variant="title" style={styles.unlockTitle}>
-              {buildingStatsLine(data.totalCheckins)}
+            <AppText style={styles.unlockTitle}>
+              {statsUnlockLine(gymData.totalCheckins)}
             </AppText>
           </View>
         )}
 
-        {!isStudy && data && data.hasEnoughData && (
-          <StatsContent data={data} />
+        {!isStudy && gymData && gymData.hasEnoughData && (
+          <GymGraphs data={gymData} todayIST={todayIST} />
         )}
 
         {isStudy && studySummary && (
-          <View style={styles.content}>
-            <View style={styles.row}>
-              <View style={styles.metricCard}>
-                <AppText variant="heading" style={[styles.bigValue, styles.accentValue]}>
-                  {String(studySummary.currentStreak)}
-                </AppText>
-                <AppText variant="caption" color={theme.colors.textMuted}>
-                  Current streak
-                </AppText>
-              </View>
-
-              <View style={styles.bestStreakCard}>
-                <LinearGradient
-                  colors={[theme.colors.successSoft, theme.colors.surface]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 0, y: 1 }}
-                  style={[StyleSheet.absoluteFill, { borderRadius: theme.radius.xl }]}
-                />
-                <AppText variant="heading" style={[styles.bigValue, styles.bestValue]}>
-                  {String(studySummary.bestStreak)}
-                </AppText>
-                <AppText variant="caption" color={theme.colors.textMuted}>
-                  Best streak
-                </AppText>
-              </View>
-            </View>
-
-            <View style={styles.wideCard}>
-              <AppText variant="bodySemiBold">Today</AppText>
-              <AppText variant="body" color={theme.colors.textMuted}>
-                {formatStudyDuration(studySummary.todayVerifiedSeconds)} of{" "}
-                {formatStudyDuration(studySummary.todayGoalSeconds ?? studySummary.goalSeconds)}
-              </AppText>
-            </View>
-
-            <View style={styles.wideCard}>
-              <AppText variant="bodySemiBold">Insights</AppText>
-              {studyInsights.sentences.length === 0 ? (
-                <AppText variant="body" color={theme.colors.textMuted}>
-                  Record a few study sessions to unlock insights.
-                </AppText>
-              ) : (
-                <View style={styles.studyInsightList}>
-                  {studyInsights.sentences.map((line) => (
-                    <AppText key={line} variant="body" style={styles.studyInsightLine}>
-                      {line}
-                    </AppText>
-                  ))}
-                </View>
-              )}
-            </View>
-          </View>
+          <StudyStatsView
+            summary={studySummary}
+            sessions={studySessions}
+            todayIST={todayIST}
+          />
         )}
       </ScrollView>
     </Screen>
   );
 }
 
-// ─── Main content ─────────────────────────────────────────────────────────────
+// ─── Gym graphs (strictly 5 graphs max) ───────────────────────────────────────
 
-function StatsContent({ data }: { data: StatsResponse }) {
-  const showUpLine = daysShowedUpLine(data.consistency30.done, data.consistency30.scheduled);
-  const clampedBarPct =
+function GymGraphs({ data, todayIST }: { data: StatsResponse; todayIST: string }) {
+  const showUpCaption = daysShowedUpLine(data.consistency30.done, data.consistency30.scheduled);
+  const barPct =
     data.consistency30.scheduled > 0
       ? Math.max(0, Math.min(100, Math.round((data.consistency30.done / data.consistency30.scheduled) * 100)))
       : 0;
 
-  const avgLine = usualTimeLine(data.avgCheckinMinutes);
-  const bestLine = bestDayLine(data.bestWeekday);
-  const showInsights = avgLine !== null || bestLine !== null;
+  const currentMonthKey = todayIST.slice(0, 7);
+  const monthItems = [...data.monthly]
+    .reverse()
+    .map((m) => {
+      const name = shortMonthName(m.month);
+      const isCurrent = m.month === currentMonthKey;
+      const rightLabel = monthBarLabel(m.done, m.scheduled, isCurrent);
+      return {
+        key:                m.month,
+        label:              name,
+        value:              m.done,
+        max:                Math.max(m.scheduled, m.done, 1),
+        rightLabel,
+        accessibilityLabel: `${name}: ${rightLabel}`,
+      };
+    });
+
+  // Time of day (hidden if total < 7)
+  const tb = data.timeBuckets;
+  const tbTotal = tb ? tb.morning + tb.afternoon + tb.evening + tb.night : 0;
+  const tbMax = tb ? Math.max(tb.morning, tb.afternoon, tb.evening, tb.night) : 0;
+  const tbCaption = usualTimeBucketLine(tb);
+  const tbBars = tb && tbTotal >= 7
+    ? [
+        { key: "morning", label: "Morning", value: tb.morning },
+        { key: "afternoon", label: "Afternoon", value: tb.afternoon },
+        { key: "evening", label: "Evening", value: tb.evening },
+        { key: "night", label: "Night", value: tb.night },
+      ].map((b) => ({
+        ...b,
+        highlight:          b.value === tbMax && tbMax > 0,
+        accessibilityLabel: `${b.label}: ${b.value}`,
+      }))
+    : null;
+
+  // Best day (hidden if total < 7)
+  const wc = data.weekdayCounts;
+  const wcTotal = wc ? wc.reduce((s, n) => s + n, 0) : 0;
+  const wcMax = wc ? Math.max(...wc) : 0;
+  const bestDayCaption = bestDayLine(data.bestWeekday);
+  const wcBars = wc && wc.length === 7 && wcTotal >= 7
+    ? wc.map((count, idx) => ({
+        key:                String(idx),
+        label:              WEEKDAY_SHORT[idx] ?? "",
+        value:              count,
+        highlight:          count === wcMax && wcMax > 0,
+        tapReadout:         `${WEEKDAY_FULL[idx]}: ${count}`,
+        accessibilityLabel: `${WEEKDAY_FULL[idx]}: ${count}`,
+      }))
+    : null;
+
+  const todayIdx = weekdayMondayIndex(todayIST);
+  const weekCaption = thisWeekLine(data.thisWeek.done, data.thisWeek.scheduled);
 
   return (
     <View style={styles.content}>
-      {/* Top row: Days you showed up + Total workouts */}
+      {/* a) Header cards (two only) */}
       <View style={styles.row}>
-        {showUpLine && (
-          <View style={styles.metricCard}>
-            <AppText variant="captionMedium" color={theme.colors.textMuted}>
-              {LABELS.daysShowedUp}
-            </AppText>
-            <AppText variant="body" color={theme.colors.text} style={styles.metricSentence}>
-              {showUpLine}
-            </AppText>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${clampedBarPct}%` }]} />
-            </View>
-          </View>
-        )}
-
-        <View style={styles.metricCard}>
-          <AppText variant="heading" style={styles.bigValue}>
-            {String(data.totalCheckins)}
+        <View style={styles.headerCard}>
+          <AppText style={styles.cardValue}>
+            {data.consistency30.done} of {data.consistency30.scheduled}
           </AppText>
-          <AppText variant="caption" color={theme.colors.textMuted}>
+          <AppText style={styles.caption} color={theme.colors.textMuted}>
+            {LABELS.daysShowedUp}
+          </AppText>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${barPct}%` }]} />
+          </View>
+        </View>
+
+        <View style={styles.headerCard}>
+          <AppText style={styles.cardValue}>{String(data.totalCheckins)}</AppText>
+          <AppText style={styles.caption} color={theme.colors.textMuted}>
             {LABELS.totalWorkouts}
           </AppText>
         </View>
       </View>
 
-      {/* Second row: Current streak + Best streak (green) */}
-      <View style={styles.row}>
-        <View style={styles.metricCard}>
-          <AppText variant="heading" style={[styles.bigValue, styles.accentValue]}>
-            {String(data.currentStreak)}
+      {/* b) This week + Last week (Graph 1) */}
+      {data.weeks && (
+        <View style={styles.card}>
+          <AppText style={styles.title}>This week</AppText>
+          <AppText style={styles.caption} color={theme.colors.textMuted}>
+            {weekCaption}
           </AppText>
-          <AppText variant="caption" color={theme.colors.textMuted}>
-            Current streak
-          </AppText>
-        </View>
-
-        <View style={styles.bestStreakCard}>
-          <LinearGradient
-            colors={[theme.colors.successSoft, theme.colors.surface]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 1 }}
-            style={[StyleSheet.absoluteFill, { borderRadius: theme.radius.xl }]}
+          <CircleRow
+            rows={[
+              { label: "This week", statuses: data.weeks.thisWeek, todayIndex: todayIdx },
+              { label: "Last week", statuses: data.weeks.lastWeek },
+            ]}
+            accessibilityLabel={weekCaption}
           />
-          <AppText variant="heading" style={[styles.bigValue, styles.bestValue]}>
-            {String(data.bestStreak)}
-          </AppText>
-          <AppText variant="caption" color={theme.colors.textMuted}>
-            Best streak
-          </AppText>
-        </View>
-      </View>
-
-      {/* Week card */}
-      <WeekCard
-        thisWeekDone={data.thisWeek.done}
-        thisWeekScheduled={data.thisWeek.scheduled}
-        lastWeekDone={data.lastWeek.done}
-        lastWeekScheduled={data.lastWeek.scheduled}
-      />
-
-      {/* Insight cards (hide any card whose value is null) */}
-      {showInsights && (
-        <View style={styles.row}>
-          {avgLine && (
-            <View style={styles.insightCard}>
-              <Clock size={18} color={theme.colors.accent} strokeWidth={1.75} />
-              <AppText variant="bodyMedium" style={styles.insightSentence}>
-                {avgLine}
-              </AppText>
-            </View>
-          )}
-          {bestLine && (
-            <View style={styles.insightCard}>
-              <CalendarDays size={18} color={theme.colors.rest} strokeWidth={1.75} />
-              <AppText variant="bodyMedium" style={styles.insightSentence}>
-                {bestLine}
-              </AppText>
-            </View>
-          )}
         </View>
       )}
 
-      {/* Monthly bars */}
-      <MonthlyBarsCard monthly={data.monthly} />
-    </View>
-  );
-}
-
-// ─── Week card ────────────────────────────────────────────────────────────────
-
-function WeekCard({
-  thisWeekDone,
-  thisWeekScheduled,
-  lastWeekDone,
-  lastWeekScheduled,
-}: {
-  thisWeekDone:      number;
-  thisWeekScheduled: number;
-  lastWeekDone:      number;
-  lastWeekScheduled: number;
-}) {
-  const pillCount = Math.max(0, thisWeekScheduled);
-  const filledCount = Math.max(0, Math.min(thisWeekDone, pillCount));
-
-  return (
-    <View style={styles.wideCard}>
-      <AppText variant="bodySemiBold" style={styles.weekHeading}>
-        {thisWeekLine(thisWeekDone, thisWeekScheduled)}
-      </AppText>
-
-      {pillCount > 0 ? (
-        <View style={styles.pillRow}>
-          {Array.from({ length: pillCount }).map((_, idx) => {
-            const isFilled = idx < filledCount;
-            return (
-              <View
-                key={idx}
-                style={[styles.pill, isFilled ? styles.pillDone : styles.pillEmpty]}
-              />
-            );
-          })}
+      {/* c) Last 30 days circles (Graph 2) */}
+      {data.last30 && (
+        <View style={styles.card}>
+          <AppText style={styles.title}>Last 30 days</AppText>
+          {showUpCaption && (
+            <AppText style={styles.caption} color={theme.colors.textMuted}>
+              {showUpCaption}
+            </AppText>
+          )}
+          <CircleGrid
+            points={data.last30}
+            todayDate={todayIST}
+            accessibilityLabel={showUpCaption ?? "Last 30 days"}
+          />
         </View>
-      ) : (
-        <AppText variant="caption" color={theme.colors.textFaint}>
-          No gym days yet this week.
+      )}
+
+      {/* d) Months horizontal bars (Graph 3) */}
+      <View style={styles.card}>
+        <AppText style={styles.title}>Months</AppText>
+        <AppText style={styles.caption} color={theme.colors.textMuted}>
+          {MONTHS_GRAPH_CAPTION}
         </AppText>
+        <HBarList
+          items={monthItems}
+          accessibilityLabel={MONTHS_GRAPH_CAPTION}
+        />
+      </View>
+
+      {/* e) Time of day (Graph 4) */}
+      {tbBars && (
+        <View style={styles.card}>
+          <AppText style={styles.title}>Time of day</AppText>
+          {tbCaption && (
+            <AppText style={styles.caption} color={theme.colors.textMuted}>
+              {tbCaption}
+            </AppText>
+          )}
+          <VBarChart
+            items={tbBars}
+            chartHeight={96}
+            showValuesOnTop
+            accessibilityLabel={tbCaption ?? "Time of day counts"}
+          />
+        </View>
       )}
 
-      <AppText variant="caption" color={theme.colors.textMuted}>
-        {lastWeekLine(lastWeekDone, lastWeekScheduled)}
-      </AppText>
-    </View>
-  );
-}
-
-// ─── Monthly bars (plain Views, no chart package) ─────────────────────────────
-
-function MonthlyBarsCard({ monthly }: { monthly: StatsMonthlyEntry[] }) {
-  const entries = monthly.map((m) => {
-    const ratio = m.scheduled > 0 ? Math.max(0, Math.min(m.done / m.scheduled, 1)) : 0;
-    const monthIdx = monthIndexFromKey(m.month);
-    const monthName = MONTH_NAMES[monthIdx] ?? m.month;
-    return { ...m, ratio, monthName, initial: monthName[0] ?? "?" };
-  });
-
-  const maxRatio = entries.reduce((max, e) => (e.ratio > max ? e.ratio : max), 0);
-
-  return (
-    <View style={styles.wideCard}>
-      <AppText variant="bodySemiBold">Last 6 months</AppText>
-      <View style={styles.chartRow}>
-        {entries.map((entry) => {
-          const isBest = maxRatio > 0 && entry.ratio === maxRatio;
-          const barHeight =
-            entry.ratio > 0 ? Math.max(6, Math.round(entry.ratio * MAX_BAR_HEIGHT)) : 3;
-          const a11yLabel = `${entry.monthName}: ${entry.done} of ${entry.scheduled} ${dayWord(entry.scheduled)}`;
-
-          return (
-            <View
-              key={entry.month}
-              style={styles.barCol}
-              accessible
-              accessibilityLabel={a11yLabel}
-            >
-              <AppText
-                variant="caption"
-                color={isBest ? theme.colors.success : theme.colors.textMuted}
-                style={styles.barCount}
-              >
-                {String(entry.done)}
-              </AppText>
-              <View style={styles.barTrack}>
-                <View
-                  style={[
-                    styles.barFill,
-                    {
-                      height:          barHeight,
-                      backgroundColor: isBest ? theme.colors.success : theme.colors.textFaint,
-                    },
-                  ]}
-                />
-              </View>
-              <AppText variant="caption" color={theme.colors.textFaint} style={styles.barLabel}>
-                {entry.initial}
-              </AppText>
-            </View>
-          );
-        })}
-      </View>
+      {/* f) Best day (Graph 5) */}
+      {wcBars && (
+        <View style={styles.card}>
+          <AppText style={styles.title}>Best day</AppText>
+          {bestDayCaption && (
+            <AppText style={styles.caption} color={theme.colors.textMuted}>
+              {bestDayCaption}
+            </AppText>
+          )}
+          <VBarChart
+            items={wcBars}
+            chartHeight={96}
+            showValuesOnTop
+            accessibilityLabel={bestDayCaption ?? "Weekday counts"}
+          />
+        </View>
+      )}
     </View>
   );
 }
@@ -501,17 +390,14 @@ function StatsSkeleton({ showWakingText }: { showWakingText: boolean }) {
   return (
     <View style={styles.content}>
       <View style={styles.row}>
-        <Skeleton height={132} borderRadius={theme.radius.xl} style={styles.flexOne} />
-        <Skeleton height={132} borderRadius={theme.radius.xl} style={styles.flexOne} />
+        <Skeleton height={96} borderRadius={theme.radius.xl} style={styles.flexOne} />
+        <Skeleton height={96} borderRadius={theme.radius.xl} style={styles.flexOne} />
       </View>
-      <View style={styles.row}>
-        <Skeleton height={108} borderRadius={theme.radius.xl} style={styles.flexOne} />
-        <Skeleton height={108} borderRadius={theme.radius.xl} style={styles.flexOne} />
-      </View>
-      <Skeleton height={116} borderRadius={theme.radius.xl} />
+      <Skeleton height={132} borderRadius={theme.radius.xl} />
+      <Skeleton height={220} borderRadius={theme.radius.xl} />
       <Skeleton height={192} borderRadius={theme.radius.xl} />
       {showWakingText && (
-        <AppText variant="caption" color={theme.colors.textMuted} style={styles.wakingText}>
+        <AppText style={styles.wakingText} color={theme.colors.textMuted}>
           {WAKING_MESSAGE}
         </AppText>
       )}
@@ -524,15 +410,15 @@ function StatsSkeleton({ showWakingText }: { showWakingText: boolean }) {
 const styles = StyleSheet.create({
   scroll: {
     flexGrow:          1,
-    paddingHorizontal: theme.screenPadding,
+    paddingHorizontal: theme.spacing.lg,
     paddingTop:        12,
-    paddingBottom:     36,
+    paddingBottom:     32,
   },
   header: {
     flexDirection:  "row",
     alignItems:     "center",
     justifyContent: "space-between",
-    marginBottom:   20,
+    marginBottom:   16,
   },
   backBtn: {
     width:           44,
@@ -547,9 +433,9 @@ const styles = StyleSheet.create({
   headerSpacer: {
     width: 44,
   },
-  title: {
-    fontFamily: theme.fonts.heading,
-    fontSize:   20,
+  screenTitle: {
+    fontFamily: theme.fonts.headingSemi,
+    fontSize:   theme.fontSize.title,
     color:      theme.colors.text,
   },
   segmentWrap: {
@@ -562,21 +448,18 @@ const styles = StyleSheet.create({
     marginBottom:    16,
   },
   segmentBtn: {
-    flex:            1,
-    minHeight:       40,
-    borderRadius:    theme.radius.full,
-    alignItems:      "center",
-    justifyContent:  "center",
+    flex:           1,
+    minHeight:      44,
+    borderRadius:   theme.radius.full,
+    alignItems:     "center",
+    justifyContent: "center",
   },
   segmentBtnActive: {
     backgroundColor: theme.colors.accentSoft,
   },
-  studyInsightList: {
-    gap: 10,
-  },
-  studyInsightLine: {
-    lineHeight:  21,
-    fontVariant: ["tabular-nums"],
+  segmentText: {
+    fontFamily: theme.fonts.bodySemiBold,
+    fontSize:   theme.fontSize.body,
   },
   content: {
     gap: 12,
@@ -588,171 +471,79 @@ const styles = StyleSheet.create({
   flexOne: {
     flex: 1,
   },
-  metricCard: {
-    flex:            1,
-    backgroundColor: theme.colors.surface,
-    borderRadius:    theme.radius.xl,
-    borderWidth:     1,
-    borderColor:     theme.colors.border,
-    padding:         18,
-    alignItems:      "center",
-    justifyContent:  "center",
-    gap:             4,
-  },
-  bestStreakCard: {
-    flex:            1,
-    backgroundColor: theme.colors.surface,
-    borderRadius:    theme.radius.xl,
-    borderWidth:     1,
-    borderColor:     theme.colors.successLine,
-    padding:         18,
-    alignItems:      "center",
-    justifyContent:  "center",
-    gap:             4,
-    overflow:        "hidden",
-  },
-  bigValue: {
-    fontSize:    34,
-    fontVariant: ["tabular-nums"],
-    color:       theme.colors.text,
-  },
-  accentValue: {
-    color: theme.colors.accent,
-  },
-  bestValue: {
-    color: theme.colors.success,
-  },
-  progressTrack: {
-    width:           "100%",
-    height:          6,
-    borderRadius:    3,
-    backgroundColor: theme.colors.surfaceRaised,
-    overflow:        "hidden",
-    marginTop:       8,
-  },
-  progressFill: {
-    height:          "100%",
-    borderRadius:    3,
-    backgroundColor: theme.colors.accent,
-  },
-  wideCard: {
-    backgroundColor: theme.colors.surface,
-    borderRadius:    theme.radius.xl,
-    borderWidth:     1,
-    borderColor:     theme.colors.border,
-    padding:         18,
-    gap:             12,
-  },
-  weekHeading: {
-    fontVariant: ["tabular-nums"],
-  },
-  pillRow: {
-    flexDirection: "row",
-    gap:           8,
-  },
-  pill: {
-    flex:         1,
-    height:       12,
-    borderRadius: theme.radius.full,
-    borderWidth:  1,
-  },
-  pillDone: {
-    backgroundColor: theme.colors.success,
-    borderColor:     theme.colors.success,
-  },
-  pillEmpty: {
-    backgroundColor: theme.colors.surfaceRaised,
-    borderColor:     theme.colors.border,
-  },
-  insightCard: {
+  headerCard: {
     flex:            1,
     backgroundColor: theme.colors.surface,
     borderRadius:    theme.radius.xl,
     borderWidth:     1,
     borderColor:     theme.colors.border,
     padding:         16,
-    alignItems:      "center",
-    justifyContent:  "center",
-    gap:             6,
+    gap:             4,
   },
-  insightValue: {
-    fontFamily:  theme.fonts.heading,
-    fontSize:    18,
-    fontVariant: ["tabular-nums"],
+  card: {
+    backgroundColor: theme.colors.surface,
+    borderRadius:    theme.radius.xl,
+    borderWidth:     1,
+    borderColor:     theme.colors.border,
+    padding:         16,
+    gap:             12,
+  },
+  title: {
+    fontFamily: theme.fonts.headingSemi,
+    fontSize:   theme.fontSize.title,
+    color:      theme.colors.text,
+  },
+  cardValue: {
+    fontFamily:  theme.fonts.headingSemi,
+    fontSize:    theme.fontSize.title,
     color:       theme.colors.text,
-    textAlign:   "center",
-  },
-  metricSentence: {
-    textAlign:  "center",
-    lineHeight: 20,
     fontVariant: ["tabular-nums"],
   },
-  insightSentence: {
-    textAlign:  "center",
-    lineHeight: 20,
-    fontVariant: ["tabular-nums"],
+  caption: {
+    fontFamily: theme.fonts.body,
+    fontSize:   theme.fontSize.caption,
+    lineHeight: 18,
   },
-  chartRow: {
-    flexDirection:  "row",
-    alignItems:     "flex-end",
-    justifyContent: "space-between",
-    gap:            8,
-    paddingTop:     8,
+  progressTrack: {
+    width:           "100%",
+    height:          6,
+    borderRadius:    theme.radius.full,
+    backgroundColor: theme.colors.surfaceRaised,
+    overflow:        "hidden",
+    marginTop:       8,
   },
-  barCol: {
-    flex:       1,
-    alignItems: "center",
-    gap:        6,
-  },
-  barCount: {
-    fontVariant: ["tabular-nums"],
-    fontSize:    12,
-  },
-  barTrack: {
-    width:          "100%",
-    height:         MAX_BAR_HEIGHT,
-    justifyContent: "flex-end",
-    alignItems:     "center",
-  },
-  barFill: {
-    width:        "62%",
-    borderRadius: theme.radius.sm,
-  },
-  barLabel: {
-    fontFamily: theme.fonts.bodySemiBold,
-    fontSize:   12,
+  progressFill: {
+    height:          "100%",
+    borderRadius:    theme.radius.full,
+    backgroundColor: theme.colors.success,
   },
   unlockCard: {
     backgroundColor: theme.colors.surface,
     borderRadius:    theme.radius.xl,
     borderWidth:     1,
     borderColor:     theme.colors.border,
-    padding:         28,
+    padding:         24,
     alignItems:      "center",
     gap:             12,
-    marginTop:       16,
   },
   unlockIcon: {
-    width:           60,
-    height:          60,
+    width:           48,
+    height:          48,
     borderRadius:    theme.radius.full,
     backgroundColor: theme.colors.accentSoft,
     alignItems:      "center",
     justifyContent:  "center",
-    marginBottom:    4,
   },
   unlockTitle: {
+    fontFamily: theme.fonts.bodySemiBold,
+    fontSize:   theme.fontSize.body,
+    color:      theme.colors.text,
     textAlign:  "center",
-    lineHeight: 26,
-  },
-  unlockSub: {
-    textAlign:   "center",
-    fontVariant: ["tabular-nums"],
   },
   wakingText: {
-    marginTop:         8,
-    textAlign:         "center",
-    lineHeight:        20,
-    paddingHorizontal: 12,
+    fontFamily: theme.fonts.body,
+    fontSize:   theme.fontSize.caption,
+    textAlign:  "center",
+    marginTop:  8,
   },
 });

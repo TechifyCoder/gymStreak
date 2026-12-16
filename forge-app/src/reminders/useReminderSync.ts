@@ -11,6 +11,7 @@ import { AppState } from "react-native";
 import { useIsRestoring, useQuery } from "@tanstack/react-query";
 
 import { api } from "../api/client";
+import { hasReadyOrSyncedOfflineToday, subscribeOfflineQueue } from "../checkin/offlineQueue";
 import { fetchStats } from "../hooks/useStats";
 import { queryKeys } from "../lib/queryClient";
 import type { BadgesResponse, GymHabit, GymSummary, StatsResponse } from "../types/api";
@@ -58,18 +59,26 @@ export function useReminderSync(): void {
     stats:   statsQuery.data,
   };
 
-  // Sync whenever cached/fetched summary, badges, habit, or stats changes
+  // Sync whenever cached/fetched summary, badges, habit, stats, or offline queue changes
   useEffect(() => {
     if (isRestoring) return;
     if (!summaryQuery.data) return;
 
-    const snapshot = buildReminderSnapshot(
-      summaryQuery.data,
-      badgesQuery.data,
-      habitQuery.data,
-      statsQuery.data,
-    );
-    void syncReminders(snapshot);
+    const pushSnapshot = () => {
+      void hasReadyOrSyncedOfflineToday().then((offlineDone) => {
+        const snapshot = buildReminderSnapshot(
+          latestRef.current.summary,
+          latestRef.current.badges,
+          latestRef.current.habit,
+          latestRef.current.stats,
+          offlineDone,
+        );
+        void syncReminders(snapshot);
+      });
+    };
+
+    pushSnapshot();
+    return subscribeOfflineQueue(pushSnapshot);
   }, [
     isRestoring,
     summaryQuery.data,
@@ -85,11 +94,13 @@ export function useReminderSync(): void {
   useEffect(() => {
     const sub = AppState.addEventListener("change", (nextState) => {
       if (nextState !== "active") return;
-      const { summary, badges, habit, stats } = latestRef.current;
-      const snapshot = buildReminderSnapshot(summary, badges, habit, stats);
-      if (snapshot) {
-        void syncReminders(snapshot);
-      }
+      void hasReadyOrSyncedOfflineToday().then((offlineDone) => {
+        const { summary, badges, habit, stats } = latestRef.current;
+        const snapshot = buildReminderSnapshot(summary, badges, habit, stats, offlineDone);
+        if (snapshot) {
+          void syncReminders(snapshot);
+        }
+      });
     });
     return () => sub.remove();
   }, []);

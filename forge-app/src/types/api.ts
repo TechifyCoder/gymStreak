@@ -80,6 +80,7 @@ export interface GymSummary {
   startedAt?:               string | null;
   canCompleteAt?:           string | null;
   minStayMinutes?:          number;
+  offlineSyncMaxHours?:     number;
   hasLocation:              boolean;
   week:                     WeekDay[];
 }
@@ -130,6 +131,18 @@ export interface StatsMonthlyEntry {
   scheduled: number;
 }
 
+export interface StatsTimeBuckets {
+  morning:   number;
+  afternoon: number;
+  evening:   number;
+  night:     number;
+}
+
+export interface StatsDayStatusPoint {
+  date:   string;
+  status: HistoryDayStatus;
+}
+
 export interface StatsResponse {
   totalCheckins:     number;
   currentStreak:     number;
@@ -141,6 +154,10 @@ export interface StatsResponse {
   bestWeekday:       { weekday: number; count: number } | null;
   monthly:           StatsMonthlyEntry[];
   hasEnoughData:     boolean;
+  weekdayCounts?:    number[];
+  timeBuckets?:      StatsTimeBuckets;
+  last30?:           StatsDayStatusPoint[];
+  weeks?:            { thisWeek: HistoryDayStatus[]; lastWeek: HistoryDayStatus[] };
   generatedAt:       string;
 }
 

@@ -1,33 +1,24 @@
 /**
- * StudyHomeView — clean 4-block layout mirroring Gym Home:
- *   1. Streak hero (big number + flame + Best streak in green)
- *   2. Study start card (today verified vs 30m goal + progress bar + Start studying)
- *   3. Compact Badge row (latest earned or next milestone -> opens Badges on Study)
- *   4. Week strip (7 day dots)
- * Crash recovery card shows above only when `study:active` exists.
- * History list + frame storage MB + grace info live cleanly in the bottom icon row.
+ * StudyHomeView — restored StreakRing circle (commit 8d66f74) + calm 4-block layout:
+ *   1. Streak circle (+ "Best {n} days" in green + WeekStrip directly below)
+ *   2. Study start card & daily progress (includes inline "Change goal" + "Timer only")
+ *   3. Compact Badge row (latest earned or next badge -> opens Badges on Study)
+ *   4. Daily quote card
+ * Bottom quiet icon row keeps Calendar, Insights/Stats, History sheet, Free pass, and Share reachable.
  */
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
 import * as Haptics from "expo-haptics";
-import {
-  AlertTriangle,
-  Calendar,
-  Flame,
-  History,
-  Share2,
-  Shield,
-  Trash2,
-  WifiOff,
-  X,
-} from "lucide-react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { BADGE_MILESTONES, getBadgeInfo } from "../badges/badgeCatalog";
 import { HomeBadgeRow } from "../badges/HomeBadgeRow";
 import { pickHomeBadge, type EarnedBadgeRef } from "../badges/pickHomeBadge";
 import { AppText } from "../components/AppText";
+import { DailyQuoteCard } from "../components/DailyQuoteCard";
 import { SecondaryButton } from "../components/SecondaryButton";
+import { StreakRing } from "../components/StreakRing";
 import { StreakShareModal } from "../components/StreakShareModal";
 import { WeekStrip } from "../components/WeekStrip";
 import { FREE_PASS_EXPLANATION, freePassRemainingLine } from "../copy/insights";
@@ -44,12 +35,9 @@ import {
   type ActiveStudySession,
   type PendingStudySession,
 } from "./recorder";
-import { computeStudyInsights } from "./computeStudyInsights";
 import { StudyChecklistModal } from "./StudyChecklistModal";
-import { StudyGoalCard } from "./StudyGoalCard";
 import { StudyGoalModal } from "./StudyGoalModal";
 import { computeExtraSeconds, formatGoalDuration } from "./studyGoalUtils";
-import { StudyInsightsCard } from "./StudyInsightsCard";
 import { StudyPlannerModal } from "./StudyPlannerModal";
 import { StudyProgressCard, type TodaySessionItem } from "./StudyProgressCard";
 import { StudyResultView, type StudyResultItem } from "./StudyResultView";
@@ -286,16 +274,6 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
   const currentStreak = summary?.currentStreak ?? 0;
   const bestStreak = summary?.bestStreak ?? 0;
 
-  const studyInsights = useMemo(
-    () =>
-      computeStudyInsights({
-        sessions: sessionsQuery.data?.sessions ?? [],
-        summary,
-        todayIST,
-      }),
-    [sessionsQuery.data, summary, todayIST],
-  );
-
   // Earned Study badges derived from server bestStreak until GET /study/badges exists
   const earnedStudyBadges = useMemo<EarnedBadgeRef[]>(() => {
     return BADGE_MILESTONES
@@ -323,7 +301,7 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
       {unfinished && (
         <View style={styles.recoveryCard}>
           <View style={styles.recoveryHeader}>
-            <AlertTriangle size={16} color={theme.colors.grace} strokeWidth={1.75} />
+            <Ionicons name="warning-outline" size={20} color={theme.colors.grace} />
             <AppText style={styles.recoveryTitle} numberOfLines={2}>
               Unfinished session found ({unfinished.frames.length} frames
               {unfinished.plannedSeconds
@@ -351,7 +329,7 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
       {summaryQuery.isError && !summary && (
         <View style={styles.retryCard}>
           <View style={styles.recoveryHeader}>
-            <WifiOff size={16} color={theme.colors.danger} strokeWidth={1.75} />
+            <Ionicons name="cloud-offline-outline" size={20} color={theme.colors.danger} />
             <AppText style={styles.smallBold} color={theme.colors.text}>
               Couldn't reach the server. You can still study offline.
             </AppText>
@@ -362,29 +340,29 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
         </View>
       )}
 
-      {/* Block 1: Streak hero */}
-      <View style={styles.heroCard}>
+      {/* Block 1: Restored StreakRing circle (commit 8d66f74) + Best + WeekStrip */}
+      <View style={styles.heroBlock}>
         <Pressable
-          style={styles.shareBtn}
           onPress={() => {
             void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            setShareOpen(true);
+            router.push({ pathname: "/(app)/history", params: { habit: "study" } });
           }}
           accessibilityRole="button"
-          accessibilityLabel="Share study streak card"
+          accessibilityLabel="Open study streak calendar"
         >
-          <Share2 size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+          <StreakRing
+            streak={currentStreak}
+            target={summary?.nextMilestone ?? Math.max(currentStreak, 1)}
+          />
         </Pressable>
-        <View style={styles.streakRow}>
-          <Flame size={34} color={theme.colors.accent} strokeWidth={1.75} />
-          <AppText style={styles.streakNum}>{String(currentStreak)}</AppText>
-        </View>
-        <AppText style={styles.smallText} color={theme.colors.textMuted}>
-          day streak
+        <AppText style={styles.bestLine} color={theme.colors.success}>
+          Best {bestStreak} {bestStreak === 1 ? "day" : "days"}
         </AppText>
-        <AppText style={styles.smallBold} color={theme.colors.success}>
-          Best streak {bestStreak}
-        </AppText>
+        {summary && (
+          <View style={styles.weekWrap}>
+            <WeekStrip week={summary.weekStatus} />
+          </View>
+        )}
       </View>
 
       <StreakShareModal
@@ -397,23 +375,18 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
         onClose={() => setShareOpen(false)}
       />
 
-      {/* Daily goal card */}
-      <StudyGoalCard
-        goalMinutes={goalMinutes}
-        pendingGoal={pendingGoal}
-        onChangePress={() => {
-          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-          setShowGoalModal(true);
-        }}
-      />
-
-      {/* Block 2: Daily progress + today's sessions + Start studying + Timer only */}
+      {/* Block 2: Daily progress + inline daily goal + Start studying + Timer only */}
       <StudyProgressCard
         displayTodaySec={displayTodaySec}
         unsyncedTodaySec={unsyncedTodaySec}
         goalMinutes={goalMinutes}
+        pendingGoal={pendingGoal}
         goalMet={goalMet}
         todaySessions={todaySessions}
+        onChangeGoal={() => {
+          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          setShowGoalModal(true);
+        }}
         onStartPress={() => {
           void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
           setShowPlanner(true);
@@ -435,22 +408,10 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
         streak={currentStreak}
       />
 
-      {/* Block 4: Week strip */}
-      {summary && (
-        <View style={styles.weekCard}>
-          <WeekStrip week={summary.weekStatus} />
-        </View>
-      )}
+      {/* Block 4: Daily quote card */}
+      <DailyQuoteCard habit="study" />
 
-      {/* Simple Study insights (max 2 sentences; taps through to Stats on Study) */}
-      <StudyInsightsCard
-        sentences={studyInsights.sentences}
-        onPress={() =>
-          router.push({ pathname: "/(app)/stats", params: { habit: "study" } })
-        }
-      />
-
-      {/* Bottom utility icon row (Calendar + History + Grace preserved out of main flow) */}
+      {/* Quiet bottom icon row (Calendar, Insights/Stats, History sheet, Free pass, Share) */}
       <View style={styles.utilRow}>
         <Pressable
           style={styles.utilBtn}
@@ -460,7 +421,17 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
           accessibilityRole="button"
           accessibilityLabel="Open study streak calendar"
         >
-          <Calendar size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+          <Ionicons name="calendar-outline" size={20} color={theme.colors.textMuted} />
+        </Pressable>
+        <Pressable
+          style={styles.utilBtn}
+          onPress={() =>
+            router.push({ pathname: "/(app)/stats", params: { habit: "study" } })
+          }
+          accessibilityRole="button"
+          accessibilityLabel="Open study insights and stats"
+        >
+          <Ionicons name="stats-chart-outline" size={20} color={theme.colors.textMuted} />
         </Pressable>
         <Pressable
           style={styles.utilBtn}
@@ -468,18 +439,29 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
           accessibilityRole="button"
           accessibilityLabel="Open study session history"
         >
-          <History size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+          <Ionicons name="time-outline" size={20} color={theme.colors.textMuted} />
         </Pressable>
         {summary && (
           <Pressable
             style={styles.utilBtn}
             onPress={handleGraceInfo}
             accessibilityRole="button"
-            accessibilityLabel="View study grace days"
+            accessibilityLabel="View free pass details"
           >
-            <Shield size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+            <Ionicons name="shield-outline" size={20} color={theme.colors.textMuted} />
           </Pressable>
         )}
+        <Pressable
+          style={styles.utilBtn}
+          onPress={() => {
+            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+            setShareOpen(true);
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Share study streak card"
+        >
+          <Ionicons name="share-outline" size={20} color={theme.colors.textMuted} />
+        </Pressable>
       </View>
 
       <StudyGoalModal
@@ -528,7 +510,7 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
               accessibilityRole="button"
               accessibilityLabel="Close study history"
             >
-              <X size={20} color={theme.colors.text} strokeWidth={1.75} />
+              <Ionicons name="close-outline" size={24} color={theme.colors.text} />
             </Pressable>
           </View>
           <ScrollView contentContainerStyle={styles.historyScroll}>
@@ -577,7 +559,7 @@ export function StudyHomeView({ refreshToken = 0 }: StudyHomeViewProps) {
                         accessibilityRole="button"
                         accessibilityLabel="Delete frames"
                       >
-                        <Trash2 size={16} color={theme.colors.textMuted} strokeWidth={1.75} />
+                        <Ionicons name="trash-outline" size={20} color={theme.colors.textMuted} />
                       </Pressable>
                     )}
                   </Pressable>
@@ -680,75 +662,25 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.grace,
     alignItems:      "center",
   },
-  heroCard: {
-    backgroundColor:   theme.colors.surface,
-    borderRadius:      theme.radius.xl,
-    borderWidth:       1,
-    borderColor:       theme.colors.border,
-    paddingVertical:   28,
-    paddingHorizontal: theme.spacing.lg,
-    alignItems:        "center",
-    gap:               6,
+  heroBlock: {
+    alignItems:      "center",
+    paddingVertical: theme.spacing.sm,
+    gap:             theme.spacing.md,
   },
-  shareBtn: {
-    position:       "absolute",
-    top:            12,
-    right:          12,
-    width:          38,
-    height:         38,
-    borderRadius:   19,
-    alignItems:     "center",
-    justifyContent: "center",
+  bestLine: {
+    fontFamily:  theme.fonts.bodySemiBold,
+    fontSize:    theme.fontSize.caption,
+    fontVariant: ["tabular-nums"],
   },
-  streakRow: {
-    flexDirection: "row",
-    alignItems:    "center",
-    gap:           8,
-  },
-  streakNum: {
-    fontFamily:         theme.fonts.heading,
-    fontSize:           theme.fontSize.hero,
-    lineHeight:         theme.fontSize.hero + 4,
-    color:              theme.colors.text,
-    fontVariant:        ["tabular-nums"],
-    includeFontPadding: false,
-  },
-  startCard: {
-    backgroundColor: theme.colors.surface,
-    borderRadius:    theme.radius.xl,
-    borderWidth:     1,
-    borderColor:     theme.colors.border,
-    padding:         16,
-    gap:             12,
-  },
-  goalTop: {
-    flexDirection:  "row",
-    alignItems:     "center",
-    justifyContent: "space-between",
-  },
-  progressTrack: {
-    width:           "100%",
-    height:          6,
-    borderRadius:    3,
-    backgroundColor: theme.colors.surfaceRaised,
-    overflow:        "hidden",
-  },
-  progressFill: {
-    height:       "100%",
-    borderRadius: 3,
-  },
-  weekCard: {
-    backgroundColor: theme.colors.surface,
-    borderRadius:    theme.radius.xl,
-    borderWidth:     1,
-    borderColor:     theme.colors.border,
-    padding:         14,
+  weekWrap: {
+    width:     "100%",
+    marginTop: theme.spacing.xs,
   },
   utilRow: {
     flexDirection:  "row",
     justifyContent: "center",
     gap:            theme.spacing.md,
-    paddingTop:     4,
+    paddingTop:     theme.spacing.sm,
   },
   utilBtn: {
     width:           44,

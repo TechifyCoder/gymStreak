@@ -53,7 +53,7 @@ export function PrimaryButton({
   };
 
   return (
-    <Animated.View style={[animStyle, styles.glow, fullWidth && styles.fullWidth]}>
+    <Animated.View style={[animStyle, fullWidth && styles.fullWidth]}>
       <Pressable
         onPress={handlePress}
         onPressIn={handlePressIn}
@@ -77,25 +77,17 @@ export function PrimaryButton({
 }
 
 const styles = StyleSheet.create({
-  glow: {
-    // Ember glow — only noticeable in dark context
-    shadowColor:   theme.colors.accent,
-    shadowOffset:  { width: 0, height: 6 },
-    shadowOpacity: 0.45,
-    shadowRadius:  20,
-    elevation:     10,
-    borderRadius:  theme.radius.lg,
-  },
   fullWidth: {
     alignSelf: "stretch",
   },
   button: {
-    backgroundColor: theme.colors.accent,
-    borderRadius:    theme.radius.lg,
-    height:          56,
-    alignItems:      "center",
-    justifyContent:  "center",
+    backgroundColor:   theme.colors.accent,
+    borderRadius:      theme.radius.full,
+    minHeight:         48,
+    alignItems:        "center",
+    justifyContent:    "center",
     paddingHorizontal: 24,
+    paddingVertical:   12,
   },
   disabled: {
     opacity: 0.55,
@@ -103,15 +95,14 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
     alignItems:    "center",
-    gap:           10,
+    gap:           8,
   },
   iconSlot: {
     // tight alignment with text baseline
   },
   label: {
-    color:       theme.colors.text,
-    fontSize:    theme.fontSize.bodyLg,
-    letterSpacing: 0.1,
+    color:    theme.colors.text,
+    fontSize: theme.fontSize.body,
   },
 });
 

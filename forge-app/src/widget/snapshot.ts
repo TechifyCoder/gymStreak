@@ -31,11 +31,14 @@ export function todayDateIST(): string {
 export function buildWidgetSnapshot(
   summary: GymSummary,
   badges?: BadgesResponse | null,
+  offlineReadyToday = false,
 ): WidgetSnapshot {
   const dateIST = todayDateIST();
 
   let todayStatus: WidgetTodayStatus;
-  if (summary.todayIsRestDay) {
+  if (offlineReadyToday) {
+    todayStatus = "completed";
+  } else if (summary.todayIsRestDay) {
     todayStatus = "rest";
   } else if (
     summary.todayStatus === "started" ||
@@ -71,10 +74,11 @@ export async function readWidgetSnapshot(): Promise<WidgetSnapshot | null> {
 export async function writeSnapshot(
   summary: GymSummary | null | undefined,
   badges?: BadgesResponse | null,
+  offlineReadyToday = false,
 ): Promise<void> {
   if (!summary) return;
   try {
-    const snapshot = buildWidgetSnapshot(summary, badges);
+    const snapshot = buildWidgetSnapshot(summary, badges, offlineReadyToday);
     await AsyncStorage.setItem(WIDGET_SNAPSHOT_KEY, JSON.stringify(snapshot));
 
     const viewState = selectWidgetState(snapshot, snapshot.dateIST);

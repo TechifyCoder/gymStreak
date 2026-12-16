@@ -14,9 +14,23 @@ import { AppState, Image, Linking, Modal, Pressable, StyleSheet, View } from "re
 import { router, useFocusEffect } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { MapPin, Timer, X } from "lucide-react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { api } from "../api/client";
+import {
+  canCompleteOffline,
+  completeOfflineCheckin,
+  dateInKolkata,
+  dismissRejectedOfflineRecord,
+  estimateOfflineRemainingSeconds,
+  loadOfflineQueue,
+  mapOfflineRejectMessage,
+  monotonicNow,
+  subscribeOfflineQueue,
+  validateLocalOfflineFix,
+  type OfflineCheckinRecord,
+} from "../checkin/offlineQueue";
+import { syncOfflineCheckins } from "../checkin/offlineSync";
 import { formatMmSs, mapCheckinError, type MappedCheckinError } from "../lib/checkinErrors";
 import {
   formatPhotoDateIST,
@@ -28,7 +42,7 @@ import {
 import { getVerifiedLocation } from "../lib/verifiedLocation";
 import { queryKeys } from "../lib/queryClient";
 import { theme } from "../theme";
-import type { BadgesResponse, CheckinResponse, GymSummary, TodayCheckinStatus } from "../types/api";
+import type { BadgesResponse, CheckinResponse, GymHabit, GymSummary, TodayCheckinStatus } from "../types/api";
 import { AppText } from "./AppText";
 import { ErrorState } from "./ErrorState";
 import { PrimaryButton } from "./PrimaryButton";
@@ -55,6 +69,31 @@ export function CheckinActionCard({
   const [completeError, setCompleteError] = useState<MappedCheckinError | null>(null);
   const [lastPhoto, setLastPhoto] = useState<LastCheckinPhotoRecord | null>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [offlineActive, setOfflineActive] = useState<OfflineCheckinRecord | null>(null);
+  const [offlineRejected, setOfflineRejected] = useState<OfflineCheckinRecord | null>(null);
+  const [offlineMonoNow, setOfflineMonoNow] = useState(() => monotonicNow());
+
+  const refreshOffline = useCallback(async () => {
+    const queue = await loadOfflineQueue();
+    const today = dateInKolkata(Date.now());
+    const active =
+      queue.find(
+        (r) =>
+          r.dateIST === today &&
+          (r.status === "started" || r.status === "ready"),
+      ) ?? null;
+    const rejected =
+      queue.find((r) => r.status === "rejected" && !r.dismissed) ?? null;
+    setOfflineActive(active);
+    setOfflineRejected(rejected);
+  }, []);
+
+  useEffect(() => {
+    void refreshOffline();
+    return subscribeOfflineQueue(() => {
+      void refreshOffline();
+    });
+  }, [refreshOffline]);
 
   const refreshLastPhoto = useCallback(async () => {
     const rec = await loadLastCheckinPhoto();
@@ -64,7 +103,8 @@ export function CheckinActionCard({
   useFocusEffect(
     useCallback(() => {
       void refreshLastPhoto();
-    }, [refreshLastPhoto]),
+      void refreshOffline();
+    }, [refreshLastPhoto, refreshOffline]),
   );
 
   useEffect(() => {
@@ -207,7 +247,7 @@ export function CheckinActionCard({
           accessibilityRole="button"
           accessibilityLabel="Close photo"
         >
-          <X size={24} color={theme.colors.text} strokeWidth={1.75} />
+          <Ionicons name="close-outline" size={24} color={theme.colors.text} />
         </Pressable>
         <Image source={{ uri: lastPhoto.uri }} style={styles.viewerImage} resizeMode="contain" />
         <View style={styles.viewerMeta}>
@@ -222,8 +262,104 @@ export function CheckinActionCard({
     </Modal>
   ) : null;
 
+  const offlineRemainingSec =
+    offlineActive && offlineActive.status === "started"
+      ? estimateOfflineRemainingSeconds(
+          offlineActive,
+          offlineMonoNow,
+          nowMs,
+          summary?.minStayMinutes ?? 20,
+        )
+      : 0;
+
+  // Live 1-second display countdown while offline workout is started
+  useEffect(() => {
+    if (!offlineActive || offlineActive.status !== "started" || offlineRemainingSec <= 0) return;
+    const timer = setInterval(() => {
+      setOfflineMonoNow(monotonicNow());
+      setNowMs(Date.now());
+    }, 1_000);
+    return () => clearInterval(timer);
+  }, [offlineActive, offlineRemainingSec > 0]);
+
+  const handleCompleteOffline = async () => {
+    if (!offlineActive) return;
+    setCompleting(true);
+    setStatusLabel("Verifying location...");
+    setCompleteError(null);
+    try {
+      const cachedHabit = queryClient.getQueryData<GymHabit>(queryKeys.habitGym);
+      if (
+        !cachedHabit ||
+        cachedHabit.locationLat === null ||
+        cachedHabit.locationLng === null
+      ) {
+        setCompleteError({
+          code: "GYM_SETUP_REQUIRED",
+          message: "Connect to the internet once to set up your gym",
+          isNetwork: false,
+        });
+        return;
+      }
+
+      const fix = await getVerifiedLocation({
+        onStatus: (msg) => setStatusLabel(msg),
+      });
+      const completeFix = {
+        latitude:    fix.latitude,
+        longitude:   fix.longitude,
+        accuracy:    fix.accuracy,
+        timestampMs: fix.timestamp,
+        mocked:      fix.mocked,
+      };
+
+      const localCheck = validateLocalOfflineFix(completeFix, {
+        lat:     cachedHabit.locationLat,
+        lng:     cachedHabit.locationLng,
+        radiusM: cachedHabit.radiusM,
+      });
+      if (!localCheck.ok) {
+        setCompleteError({
+          code: localCheck.code,
+          message:
+            localCheck.code === "MOCK_LOCATION"
+              ? "Mock location is on. Turn off fake GPS apps and try again."
+              : localCheck.code === "LOW_ACCURACY"
+                ? "GPS is not precise enough. Step outside or near a window and try again."
+                : `You are ${localCheck.distanceMeters ?? 0} m from the gym.`,
+          isNetwork: false,
+        });
+        return;
+      }
+
+      const gpsCheck = canCompleteOffline(
+        offlineActive.startFix,
+        completeFix,
+        summary?.minStayMinutes ?? 20,
+      );
+      if (!gpsCheck.ok) {
+        setCompleteError({
+          code: "TOO_EARLY",
+          message: `Complete unlocks in ${formatMmSs(gpsCheck.remainingSeconds)}.`,
+          isNetwork: false,
+          remainingSeconds: gpsCheck.remainingSeconds,
+        });
+        return;
+      }
+
+      await completeOfflineCheckin({ id: offlineActive.id, completeFix });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      void syncOfflineCheckins();
+    } catch (err) {
+      setCompleteError(mapCheckinError(err));
+    } finally {
+      setCompleting(false);
+      setStatusLabel(null);
+    }
+  };
+
   // Loading state
-  if (!summary) {
+  if (!summary && !offlineActive && !offlineRejected) {
     return (
       <PrimaryButton onPress={() => {}} loading>
         Loading…
@@ -231,15 +367,116 @@ export function CheckinActionCard({
     );
   }
 
+  // Offline rejected banner (dismissible, shown once)
+  const rejectedCard = offlineRejected ? (
+    <View style={styles.errorBanner}>
+      <AppText variant="caption" color={theme.colors.danger} style={styles.errorText}>
+        {mapOfflineRejectMessage(offlineRejected.rejectCode)}
+      </AppText>
+      <Pressable
+        style={styles.settingsLink}
+        onPress={() => void dismissRejectedOfflineRecord(offlineRejected.id)}
+      >
+        <AppText variant="caption" color={theme.colors.textMuted}>
+          Dismiss
+        </AppText>
+      </Pressable>
+    </View>
+  ) : null;
+
+  // Offline ready ("Waiting to sync") — shown until synced with server
+  if (offlineActive && offlineActive.status === "ready" && todayStatus !== "completed") {
+    return (
+      <View style={styles.startedCard}>
+        <View style={styles.startedHeader}>
+          <View style={styles.startedTitleRow}>
+            <Ionicons name="cloud-upload-outline" size={20} color={theme.colors.grace} />
+            <AppText variant="bodySemiBold">Waiting to sync</AppText>
+          </View>
+          <View style={styles.tagPillAmber}>
+            <AppText variant="caption" color={theme.colors.grace}>
+              Waiting to sync
+            </AppText>
+          </View>
+        </View>
+        <AppText variant="caption" color={theme.colors.textMuted}>
+          Saved on your phone. It counts when internet is back.
+        </AppText>
+        {photoThumb}
+        {photoViewer}
+      </View>
+    );
+  }
+
+  // Offline started — live GPS/monotonic countdown
+  if (offlineActive && offlineActive.status === "started" && todayStatus !== "completed") {
+    const isLocked = offlineRemainingSec > 0;
+    const countdownText = formatMmSs(offlineRemainingSec);
+    return (
+      <View style={styles.startedCard}>
+        <View style={styles.startedHeader}>
+          <View style={styles.startedTitleRow}>
+            <Ionicons name="timer-outline" size={20} color={theme.colors.accent} />
+            <AppText variant="bodySemiBold">Saved on your phone</AppText>
+          </View>
+          <View style={styles.tagPillMuted}>
+            <AppText variant="caption" color={theme.colors.textMuted}>
+              Offline
+            </AppText>
+          </View>
+        </View>
+
+        {photoThumb}
+
+        {completing && statusLabel && (
+          <AppText variant="caption" color={theme.colors.textMuted} style={styles.statusText}>
+            {statusLabel}
+          </AppText>
+        )}
+
+        {completeError && (
+          <View style={styles.errorBanner}>
+            <AppText variant="caption" color={theme.colors.danger} style={styles.errorText}>
+              {completeError.message}
+            </AppText>
+          </View>
+        )}
+
+        <PrimaryButton
+          onPress={() => void handleCompleteOffline()}
+          loading={completing}
+          disabled={isLocked || completing}
+        >
+          {isLocked ? countdownText : "Complete workout"}
+        </PrimaryButton>
+        {photoViewer}
+      </View>
+    );
+  }
+
+  if (!summary) {
+    return (
+      <View style={styles.wrap}>
+        {rejectedCard}
+        <PrimaryButton onPress={() => {}} loading>
+          Loading…
+        </PrimaryButton>
+      </View>
+    );
+  }
+
   // Missing gym location
   if (!summary.hasLocation) {
     return (
-      <PrimaryButton
-        onPress={onSetLocation}
-        icon={<MapPin size={18} color={theme.colors.text} strokeWidth={1.75} />}
-      >
-        Set your gym location
-      </PrimaryButton>
+      <View style={styles.wrap}>
+        {rejectedCard}
+        <PrimaryButton
+          onPress={onSetLocation}
+          icon={<Ionicons name="location-outline" size={20} color={theme.colors.text} />}
+        >
+          Set your gym location
+        </PrimaryButton>
+      </View>
     );
   }
 
@@ -247,6 +484,7 @@ export function CheckinActionCard({
   if (summary.todayIsRestDay) {
     return (
       <View style={styles.wrap}>
+        {rejectedCard}
         {photoThumb}
         <PrimaryButton onPress={() => {}} disabled>
           Rest day — recharge
@@ -260,9 +498,10 @@ export function CheckinActionCard({
   if (todayStatus === "completed") {
     return (
       <View style={styles.wrap}>
+        {rejectedCard}
         {photoThumb}
         <PrimaryButton onPress={() => {}} disabled>
-          Checked in today ✓
+          Checked in today
         </PrimaryButton>
         {photoViewer}
       </View>
@@ -278,7 +517,7 @@ export function CheckinActionCard({
       <View style={styles.startedCard}>
         <View style={styles.startedHeader}>
           <View style={styles.startedTitleRow}>
-            <Timer size={18} color={theme.colors.accent} strokeWidth={1.75} />
+            <Ionicons name="timer-outline" size={20} color={theme.colors.accent} />
             <AppText variant="bodySemiBold">Workout started</AppText>
           </View>
           <AppText
@@ -340,6 +579,7 @@ export function CheckinActionCard({
   // None — Start check-in (photo capture -> Start API)
   return (
     <View style={styles.wrap}>
+      {rejectedCard}
       {photoThumb}
       <PrimaryButton onPress={onStartPress}>
         Check in
@@ -379,9 +619,9 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.missedSoft,
     borderColor:     theme.colors.missedLine,
     borderWidth:     1,
-    borderRadius:    theme.radius.md,
-    padding:         12,
-    gap:             6,
+    borderRadius:    theme.radius.xl,
+    padding:         16,
+    gap:             8,
     alignItems:      "center",
   },
   errorText: {
@@ -389,11 +629,13 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   settingsLink: {
-    paddingVertical: 4,
-    paddingHorizontal: 8,
+    paddingVertical:   12,
+    paddingHorizontal: 12,
+    minHeight:         44,
+    justifyContent:    "center",
   },
   wrap: {
-    gap: 10,
+    gap: 12,
   },
   photoRow: {
     flexDirection:     "row",
@@ -403,12 +645,13 @@ const styles = StyleSheet.create({
     borderRadius:      theme.radius.xl,
     borderWidth:       1,
     borderColor:       theme.colors.border,
-    padding:           10,
+    padding:           12,
+    minHeight:         44,
   },
   thumb: {
-    width:        56,
-    height:       56,
-    borderRadius: theme.radius.md,
+    width:           48,
+    height:          48,
+    borderRadius:    theme.radius.full,
     backgroundColor: theme.colors.surfaceRaised,
   },
   viewerRoot: {
@@ -416,16 +659,16 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.background,
     justifyContent:  "center",
     alignItems:      "center",
-    padding:         20,
+    padding:         16,
     gap:             16,
   },
   viewerClose: {
     position:        "absolute",
     top:             52,
-    right:           20,
+    right:           16,
     width:           44,
     height:          44,
-    borderRadius:    22,
+    borderRadius:    theme.radius.full,
     backgroundColor: theme.colors.surface,
     borderWidth:     1,
     borderColor:     theme.colors.border,
@@ -436,10 +679,26 @@ const styles = StyleSheet.create({
   viewerImage: {
     width:        "100%",
     height:       "72%",
-    borderRadius: theme.radius.lg,
+    borderRadius: theme.radius.xl,
   },
   viewerMeta: {
     alignItems: "center",
     gap:        4,
+  },
+  tagPillMuted: {
+    paddingHorizontal: 10,
+    paddingVertical:   4,
+    borderRadius:      theme.radius.full,
+    backgroundColor:   theme.colors.surfaceRaised,
+    borderWidth:       1,
+    borderColor:       theme.colors.border,
+  },
+  tagPillAmber: {
+    paddingHorizontal: 10,
+    paddingVertical:   4,
+    borderRadius:      theme.radius.full,
+    backgroundColor:   theme.colors.graceSoft,
+    borderWidth:       1,
+    borderColor:       theme.colors.graceLine,
   },
 });

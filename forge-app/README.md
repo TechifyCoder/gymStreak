@@ -111,3 +111,29 @@ c) A day with 1 h 59 min when the goal was 2 h shows as missed or free pass, nev
 d) Study insight sentences are short and correct against your own sessions.
 e) Offline: a month you already opened still loads.
 f) Sync a new session: the calendar and insights update without restarting.
+
+## How to test C1
+
+a) Home looks like the old circle version plus the badge row and quote card.
+b) Calendar and week strip are circles with clear states for Gym and Study.
+c) Change the quotes file: the quote changes after a rebuild; change the phone date: next quote.
+d) Font size set to large in phone settings: nothing is clipped.
+
+## How to test C2
+
+a) Stats opens with graphs, not paragraphs.
+b) The month bars match the calendar counts.
+c) Last 30 circles match the calendar.
+d) A brand new account shows the 7-day card.
+e) Study switch shows the 14-day bars with the goal line.
+f) Airplane mode opens cached data.
+
+## How to test C3b
+
+a) Airplane mode, near the gym: Start works, the card says Saved on your phone, countdown runs.
+b) After 20 minutes: Complete works, the tag says Waiting to sync.
+c) Turn the internet on: sync happens by itself, the streak goes up once, a badge shows if earned.
+d) Kill the app while offline and reopen: the record and countdown are still there.
+e) Mock location on: rejected locally with the mock message.
+f) Change the phone clock by 10 minutes: the check-in still works but the server marks it with a clock flag.
+g) Online: Start and Complete behave exactly as before.

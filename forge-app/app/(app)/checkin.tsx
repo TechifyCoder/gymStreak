@@ -33,12 +33,17 @@ import { theme } from "../../src/theme";
 import { AppText } from "../../src/components/AppText";
 import { ErrorState } from "../../src/components/ErrorState";
 import { api } from "../../src/api/client";
+import {
+  startOfflineCheckin,
+  validateLocalOfflineFix,
+} from "../../src/checkin/offlineQueue";
+import { isNetworkError } from "../../src/checkin/offlineSync";
 import { formatMmSs, mapCheckinError, type MappedCheckinError } from "../../src/lib/checkinErrors";
 import { saveLastCheckinPhoto, todayDateIST } from "../../src/lib/lastPhoto";
 import { getVerifiedLocation } from "../../src/lib/verifiedLocation";
 import { queryKeys } from "../../src/lib/queryClient";
 import { FirstCheckinReminderCard } from "../../src/reminders/FirstCheckinReminderCard";
-import type { StartCheckinResponse } from "../../src/types/api";
+import type { GymHabit, StartCheckinResponse } from "../../src/types/api";
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
 
@@ -74,6 +79,7 @@ export default function CheckinScreen() {
   const [facing, setFacing] = useState<CameraType>("back");
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [startInfo, setStartInfo] = useState<StartCheckinResponse | null>(null);
+  const [offlineSaved, setOfflineSaved] = useState(false);
   const [submitStatus, setSubmitStatus] = useState("Verifying location...");
   const [apiError, setApiError] = useState<ApiCheckinError | null>(null);
   const [isFocused, setIsFocused] = useState(true);
@@ -107,6 +113,7 @@ export default function CheckinScreen() {
         setApiError(null);
         setPhotoUri(null);
         setStartInfo(null);
+        setOfflineSaved(false);
         setPhase("permission");
       }
 
@@ -247,28 +254,42 @@ export default function CheckinScreen() {
   };
 
   // ── Submit START check-in ───────────────────────────────────────────────────
-  // Calls getVerifiedLocation() and POST /api/v1/checkins (Start step).
-  // Saves nothing extra locally; the summary refetch is the single source of truth.
+  // Live call runs first. Only falls back to offline mode on a NETWORK problem
+  // (no response / timeout after retries). Never falls back on server errors.
   const handleSubmit = async () => {
     const activePhotoUri = photoUriRef.current;
     if (!activePhotoUri) return;
     setPhase("submitting");
     setSubmitStatus("Verifying location...");
     setApiError(null);
+    setOfflineSaved(false);
 
+    let capturedFix: Awaited<ReturnType<typeof getVerifiedLocation>>;
     try {
-      const fix = await getVerifiedLocation({
+      capturedFix = await getVerifiedLocation({
         onStatus: (msg) => setSubmitStatus(msg),
       });
+    } catch (locErr) {
+      console.warn("[checkin] location failed:", String(locErr));
+      const mapped = mapCheckinError(locErr);
+      if (mapped.code !== "LOCATION_DENIED") {
+        try { await FileSystem.deleteAsync(activePhotoUri, { idempotent: true }); } catch { }
+        setPhotoUri(null);
+      }
+      setApiError(mapped);
+      setPhase("error");
+      return;
+    }
 
+    try {
       const result = await api.post<StartCheckinResponse>(
         "/api/v1/checkins",
         {
-          latitude:  fix.latitude,
-          longitude: fix.longitude,
-          accuracy:  fix.accuracy,
-          timestamp: fix.timestamp,
-          mocked:    fix.mocked,
+          latitude:  capturedFix.latitude,
+          longitude: capturedFix.longitude,
+          accuracy:  capturedFix.accuracy,
+          timestamp: capturedFix.timestamp,
+          mocked:    capturedFix.mocked,
         },
       );
 
@@ -290,6 +311,66 @@ export default function CheckinScreen() {
       setPhase("success");
     } catch (err) {
       console.warn("[checkin] start failed:", String(err));
+
+      // Offline fallback: ONLY on network/timeout errors (never on 4xx/5xx server responses)
+      if (isNetworkError(err)) {
+        const cachedHabit = queryClient.getQueryData<GymHabit>(queryKeys.habitGym);
+        if (
+          !cachedHabit ||
+          cachedHabit.locationLat === null ||
+          cachedHabit.locationLng === null
+        ) {
+          setApiError({
+            code: "GYM_SETUP_REQUIRED",
+            message: "Connect to the internet once to set up your gym",
+            isNetwork: false,
+          });
+          setPhase("error");
+          return;
+        }
+
+        const offlineFix = {
+          latitude:    capturedFix.latitude,
+          longitude:   capturedFix.longitude,
+          accuracy:    capturedFix.accuracy,
+          timestampMs: capturedFix.timestamp,
+          mocked:      capturedFix.mocked,
+        };
+        const localCheck = validateLocalOfflineFix(offlineFix, {
+          lat:     cachedHabit.locationLat,
+          lng:     cachedHabit.locationLng,
+          radiusM: cachedHabit.radiusM,
+        });
+
+        if (!localCheck.ok) {
+          try { await FileSystem.deleteAsync(activePhotoUri, { idempotent: true }); } catch { }
+          setPhotoUri(null);
+          setApiError({
+            code: localCheck.code,
+            message:
+              localCheck.code === "MOCK_LOCATION"
+                ? "Mock location is on. Turn off fake GPS apps and try again."
+                : localCheck.code === "LOW_ACCURACY"
+                  ? "GPS is not precise enough. Step outside or near a window and try again."
+                  : `You are ${localCheck.distanceMeters ?? 0} m from the gym.`,
+            isNetwork: false,
+            distanceMeters: localCheck.distanceMeters,
+          });
+          setPhase("error");
+          return;
+        }
+
+        const savedPhoto = await saveLastCheckinPhoto(activePhotoUri, todayDateIST());
+        await startOfflineCheckin({
+          startFix: offlineFix,
+          photoUri: savedPhoto?.uri ?? null,
+        });
+        setOfflineSaved(true);
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        setPhase("success");
+        return;
+      }
+
       const mapped = mapCheckinError(err);
       // On server/location rejection, remove the temp photo and keep the previous last photo intact
       if (!mapped.isNetwork && mapped.code !== "LOCATION_DENIED") {
@@ -418,8 +499,27 @@ export default function CheckinScreen() {
     );
   }
 
-  // Success (Start recorded — live countdown continues on Home from server state)
+  // Success (Start recorded — live countdown continues on Home from server or offline state)
   if (phase === "success") {
+    if (offlineSaved) {
+      return (
+        <View style={styles.centeredRoot}>
+          <View style={styles.successRing}>
+            <CheckCircle size={48} color={theme.colors.accent} strokeWidth={1.5} />
+          </View>
+          <AppText variant="heading" style={styles.successTitle}>
+            Saved on your phone
+          </AppText>
+          <AppText variant="body" color={theme.colors.textMuted} style={styles.centeredText}>
+            Offline. Complete your workout after 20 minutes from the home screen.
+          </AppText>
+          <Pressable style={styles.doneBtn} onPress={() => router.replace("/(app)/")}>
+            <AppText variant="bodySemiBold" color={theme.colors.accent}>Back to Home</AppText>
+          </Pressable>
+        </View>
+      );
+    }
+
     const isCompleted = startInfo?.status === "completed";
     const mins = startInfo?.minStayMinutes ?? 20;
     const unlockSec = startInfo?.canCompleteAt

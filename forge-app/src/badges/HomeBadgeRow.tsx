@@ -6,7 +6,7 @@ import React from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { router } from "expo-router";
 import * as Haptics from "expo-haptics";
-import { ChevronRight } from "lucide-react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { AppText } from "../components/AppText";
 import { theme } from "../theme";
@@ -64,7 +64,7 @@ export function HomeBadgeRow({ habit, earnedList, streak }: HomeBadgeRowProps) {
             {subParts.join(" · ")}
           </AppText>
         </View>
-        <ChevronRight size={16} color={theme.colors.textFaint} strokeWidth={1.75} />
+        <Ionicons name="chevron-forward-outline" size={20} color={theme.colors.textMuted} />
       </Pressable>
     );
   }
@@ -105,22 +105,22 @@ export function HomeBadgeRow({ habit, earnedList, streak }: HomeBadgeRowProps) {
           </AppText>
         )}
       </View>
-      <ChevronRight size={16} color={theme.colors.textFaint} strokeWidth={1.75} />
+      <Ionicons name="chevron-forward-outline" size={20} color={theme.colors.textMuted} />
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   card: {
-    flexDirection:     "row",
-    alignItems:        "center",
-    gap:               theme.spacing.md,
-    backgroundColor:   theme.colors.surface,
-    borderRadius:      theme.radius.xl,
-    borderWidth:       1,
-    borderColor:       theme.colors.border,
-    paddingHorizontal: 14,
-    paddingVertical:   12,
+    flexDirection:   "row",
+    alignItems:      "center",
+    gap:             theme.spacing.md,
+    backgroundColor: theme.colors.surface,
+    borderRadius:    theme.radius.xl,
+    borderWidth:     1,
+    borderColor:     theme.colors.border,
+    padding:         theme.spacing.lg,
+    minHeight:       44,
   },
   textCol: {
     flex: 1,
@@ -139,12 +139,12 @@ const styles = StyleSheet.create({
   progressTrack: {
     width:           "100%",
     height:          4,
-    borderRadius:    2,
+    borderRadius:    theme.radius.full,
     backgroundColor: theme.colors.surfaceRaised,
     overflow:        "hidden",
   },
   progressFill: {
     height:       "100%",
-    borderRadius: 2,
+    borderRadius: theme.radius.full,
   },
 });

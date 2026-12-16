@@ -94,6 +94,7 @@ export function AppText({
     <Text
       style={[presets[variant], color ? { color } : undefined, style]}
       numberOfLines={numberOfLines}
+      maxFontSizeMultiplier={1.3}
     >
       {children}
     </Text>

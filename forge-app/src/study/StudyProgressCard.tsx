@@ -4,11 +4,12 @@
  */
 import React from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import { Timer } from "lucide-react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { AppText } from "../components/AppText";
 import { PrimaryButton } from "../components/PrimaryButton";
 import { theme } from "../theme";
+import type { PendingStudyGoal } from "../types/api";
 import {
   computeExtraSeconds,
   formatGoalDuration,
@@ -31,8 +32,10 @@ interface StudyProgressCardProps {
   displayTodaySec:  number;
   unsyncedTodaySec: number;
   goalMinutes:      number;
+  pendingGoal?:     PendingStudyGoal | null;
   goalMet:          boolean;
   todaySessions:    TodaySessionItem[];
+  onChangeGoal?:    () => void;
   onStartPress:     () => void;
   onPracticePress:  () => void;
   onSelectSession:  (item: TodaySessionItem) => void;
@@ -42,8 +45,10 @@ export function StudyProgressCard({
   displayTodaySec,
   unsyncedTodaySec,
   goalMinutes,
+  pendingGoal,
   goalMet,
   todaySessions,
+  onChangeGoal,
   onStartPress,
   onPracticePress,
   onSelectSession,
@@ -58,12 +63,31 @@ export function StudyProgressCard({
         <AppText style={styles.bodyBold}>
           {formatProgressDuration(displayTodaySec)} of {formatGoalDuration(goalMinutes)}
         </AppText>
-        {showWillSync && (
-          <AppText style={styles.smallText} color={theme.colors.grace}>
-            +{formatProgressDuration(unsyncedTodaySec)} will sync
-          </AppText>
-        )}
+        {onChangeGoal ? (
+          <Pressable
+            style={styles.changeLink}
+            onPress={onChangeGoal}
+            accessibilityRole="button"
+            accessibilityLabel="Change daily study goal"
+          >
+            <AppText style={styles.changeText} color={theme.colors.accent}>
+              Change goal
+            </AppText>
+          </Pressable>
+        ) : null}
       </View>
+
+      {pendingGoal && (
+        <AppText style={styles.smallText} color={theme.colors.grace}>
+          New goal {formatGoalDuration(pendingGoal.minutes)} starts tomorrow
+        </AppText>
+      )}
+
+      {showWillSync && (
+        <AppText style={styles.smallText} color={theme.colors.grace}>
+          +{formatProgressDuration(unsyncedTodaySec)} will sync
+        </AppText>
+      )}
 
       <View style={styles.progressTrack}>
         <View
@@ -128,7 +152,7 @@ export function StudyProgressCard({
         accessibilityRole="button"
         accessibilityLabel="Open timer only mode, not counted"
       >
-        <Timer size={14} color={theme.colors.textMuted} strokeWidth={1.75} />
+        <Ionicons name="timer-outline" size={20} color={theme.colors.textMuted} />
         <AppText style={styles.practiceText} color={theme.colors.textMuted}>
           Timer only (not counted)
         </AppText>
@@ -171,34 +195,44 @@ const styles = StyleSheet.create({
   progressTrack: {
     width:           "100%",
     height:          6,
-    borderRadius:    3,
+    borderRadius:    theme.radius.full,
     backgroundColor: theme.colors.surfaceRaised,
     overflow:        "hidden",
   },
   progressFill: {
     height:       "100%",
-    borderRadius: 3,
+    borderRadius: theme.radius.full,
+  },
+  changeLink: {
+    minHeight:       44,
+    justifyContent:  "center",
+    paddingHorizontal: 8,
+  },
+  changeText: {
+    fontFamily: theme.fonts.bodySemiBold,
+    fontSize:   theme.fontSize.caption,
   },
   sessionList: {
-    gap: 6,
+    gap: 8,
   },
   sessionRow: {
     flexDirection:     "row",
     alignItems:        "center",
     justifyContent:    "space-between",
     backgroundColor:   theme.colors.surfaceRaised,
-    borderRadius:      theme.radius.md,
+    borderRadius:      theme.radius.xl,
     borderWidth:       1,
     borderColor:       theme.colors.border,
-    paddingHorizontal: 12,
-    paddingVertical:   10,
+    paddingHorizontal: 16,
+    paddingVertical:   12,
+    minHeight:         44,
   },
   sessionLeft: {
-    gap: 2,
+    gap: 4,
   },
   sessionTitle: {
     fontFamily:  theme.fonts.bodyMedium,
-    fontSize:    theme.fontSize.captionLg,
+    fontSize:    theme.fontSize.body,
     color:       theme.colors.text,
     fontVariant: ["tabular-nums"],
   },
@@ -211,9 +245,8 @@ const styles = StyleSheet.create({
     flexDirection:   "row",
     alignItems:      "center",
     justifyContent:  "center",
-    gap:             6,
-    paddingVertical: 6,
-    minHeight:       36,
+    gap:             8,
+    minHeight:       44,
   },
   practiceText: {
     fontFamily: theme.fonts.bodyMedium,

@@ -1,12 +1,12 @@
 /**
- * Home screen — clean 4-block layout for Gym and Study (no extra clutter).
+ * Home screen — restored StreakRing circle from commit 8d66f74 + calm 4-block layout.
  *
  * Blocks (top to bottom):
- *   1. Streak hero (big number + flame + Best streak in green)
- *   2. Check-in card / Study start card
- *   3. Compact Badge row (latest earned or next milestone -> opens Badges on same habit)
- *   4. Week strip (7 day dots)
- * Bottom compact icon row preserves entry points for History, Stats, Grace, and Reminders.
+ *   1. Streak circle (StreakRing + "Best {n} days" in green + WeekStrip directly below)
+ *   2. Check-in card / Study start card and daily progress
+ *   3. Compact Badge row (latest earned or next badge -> opens Badges on same habit)
+ *   4. Daily quote card
+ * Bottom compact icon row preserves History, Stats, Free pass, Share, and Reminders.
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -20,10 +20,12 @@ import {
 import { router } from "expo-router";
 import { useIsRestoring, useQuery } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
-import { BarChart3, Bell, Calendar, Flame, Share2, Shield } from "lucide-react-native";
+import { Ionicons } from "@expo/vector-icons";
 
 import { api, ApiError } from "../../src/api/client";
 import { useAuth } from "../../src/auth/AuthContext";
+import { hasReadyOfflineToday, subscribeOfflineQueue } from "../../src/checkin/offlineQueue";
+import { syncOfflineCheckins } from "../../src/checkin/offlineSync";
 import { getBadgeInfo } from "../../src/badges/badgeCatalog";
 import { HomeBadgeRow } from "../../src/badges/HomeBadgeRow";
 import { pickHomeBadge, type EarnedBadgeRef } from "../../src/badges/pickHomeBadge";
@@ -31,9 +33,11 @@ import { AppText } from "../../src/components/AppText";
 import { Avatar } from "../../src/components/Avatar";
 import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
 import { CheckinActionCard } from "../../src/components/CheckinActionCard";
+import { DailyQuoteCard } from "../../src/components/DailyQuoteCard";
 import { ErrorState } from "../../src/components/ErrorState";
 import { Screen } from "../../src/components/Screen";
 import { Skeleton } from "../../src/components/Skeleton";
+import { StreakRing } from "../../src/components/StreakRing";
 import { StreakShareModal } from "../../src/components/StreakShareModal";
 import { WeekStrip } from "../../src/components/WeekStrip";
 import { FREE_PASS_EXPLANATION, freePassRemainingLine } from "../../src/copy/insights";
@@ -55,6 +59,15 @@ export default function HomeScreen() {
   const [mode, setMode] = useState<"gym" | "study">("gym");
   const [studyRefreshToken, setStudyRefreshToken] = useState(0);
   const [shareOpen, setShareOpen] = useState(false);
+  const [offlineReadyToday, setOfflineReadyToday] = useState(false);
+
+  useEffect(() => {
+    const syncFlag = () => {
+      void hasReadyOfflineToday().then(setOfflineReadyToday);
+    };
+    syncFlag();
+    return subscribeOfflineQueue(syncFlag);
+  }, []);
 
   const summaryQuery = useQuery({
     queryKey: queryKeys.summary,
@@ -124,6 +137,7 @@ export default function HomeScreen() {
       setStudyRefreshToken((n) => n + 1);
       return;
     }
+    void syncOfflineCheckins();
     void summaryQuery.refetch();
     void badgesQuery.refetch();
   };
@@ -238,10 +252,10 @@ export default function HomeScreen() {
 
             {isInitialLoading && (
               <View style={styles.skeletonWrap}>
-                <Skeleton width="100%" height={148} borderRadius={theme.radius.xl} />
-                <Skeleton width="100%" height={56} borderRadius={theme.radius.lg} />
-                <Skeleton width="100%" height={70} borderRadius={theme.radius.xl} />
+                <Skeleton width={220} height={220} borderRadius={theme.radius.full} style={styles.ringSkelly} />
+                <Skeleton width="100%" height={56} borderRadius={theme.radius.full} />
                 <Skeleton width="100%" height={68} borderRadius={theme.radius.xl} />
+                <Skeleton width="100%" height={52} borderRadius={theme.radius.xl} />
                 {isSlowLoading && (
                   <AppText style={styles.smallText} color={theme.colors.textMuted}>
                     {WAKING_MESSAGE}
@@ -252,31 +266,34 @@ export default function HomeScreen() {
 
             {summary && (
               <>
-                {/* Block 1: Streak hero */}
-                <View style={styles.heroCard}>
+                {/* Block 1: Restored StreakRing circle (commit 8d66f74) + Best + WeekStrip */}
+                <View style={styles.heroBlock}>
                   <Pressable
-                    style={styles.shareBtn}
                     onPress={() => {
                       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                      setShareOpen(true);
+                      router.push("/(app)/history");
                     }}
                     accessibilityRole="button"
-                    accessibilityLabel="Share streak card"
+                    accessibilityLabel="Open history calendar"
                   >
-                    <Share2 size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+                    <StreakRing
+                      streak={summary.currentStreak}
+                      target={summary.nextMilestone?.target ?? Math.max(summary.currentStreak, 1)}
+                    />
                   </Pressable>
-                  <View style={styles.streakRow}>
-                    <Flame size={34} color={theme.colors.accent} strokeWidth={1.75} />
-                    <AppText style={styles.streakNum}>
-                      {String(summary.currentStreak)}
+
+                  <AppText style={styles.bestLine} color={theme.colors.success}>
+                    Best {summary.bestStreak} {summary.bestStreak === 1 ? "day" : "days"}
+                  </AppText>
+                  {offlineReadyToday && todayStatus !== "completed" && (
+                    <AppText style={styles.smallText} color={theme.colors.textMuted}>
+                      Streak updates when you are online.
                     </AppText>
+                  )}
+
+                  <View style={styles.weekWrap}>
+                    <WeekStrip week={summary.week} />
                   </View>
-                  <AppText style={styles.smallText} color={theme.colors.textMuted}>
-                    day streak
-                  </AppText>
-                  <AppText style={styles.smallBold} color={theme.colors.success}>
-                    Best streak {summary.bestStreak}
-                  </AppText>
                 </View>
 
                 <StreakShareModal
@@ -303,12 +320,10 @@ export default function HomeScreen() {
                   streak={summary.currentStreak}
                 />
 
-                {/* Block 4: Week strip */}
-                <View style={styles.weekCard}>
-                  <WeekStrip week={summary.week} />
-                </View>
+                {/* Block 4: Daily quote card */}
+                <DailyQuoteCard habit="gym" />
 
-                {/* Bottom utility icon row (moved out of main flow; features preserved) */}
+                {/* Quiet bottom icon row (all secondary tools preserved) */}
                 <View style={styles.utilRow}>
                   <Pressable
                     style={styles.utilBtn}
@@ -316,7 +331,7 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     accessibilityLabel="Open history calendar"
                   >
-                    <Calendar size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+                    <Ionicons name="calendar-outline" size={20} color={theme.colors.textMuted} />
                   </Pressable>
                   <Pressable
                     style={styles.utilBtn}
@@ -324,23 +339,34 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     accessibilityLabel="Open stats"
                   >
-                    <BarChart3 size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+                    <Ionicons name="stats-chart-outline" size={20} color={theme.colors.textMuted} />
                   </Pressable>
                   <Pressable
                     style={styles.utilBtn}
                     onPress={handleGraceInfo}
                     accessibilityRole="button"
-                    accessibilityLabel="View grace days"
+                    accessibilityLabel="View free pass details"
                   >
-                    <Shield size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+                    <Ionicons name="shield-outline" size={20} color={theme.colors.textMuted} />
+                  </Pressable>
+                  <Pressable
+                    style={styles.utilBtn}
+                    onPress={() => {
+                      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      setShareOpen(true);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Share streak card"
+                  >
+                    <Ionicons name="share-outline" size={20} color={theme.colors.textMuted} />
                   </Pressable>
                   <Pressable
                     style={styles.utilBtn}
                     onPress={() => router.push("/(app)/profile")}
                     accessibilityRole="button"
-                    accessibilityLabel="Open reminder settings in Profile"
+                    accessibilityLabel="Open reminders and settings in Profile"
                   >
-                    <Bell size={18} color={theme.colors.textMuted} strokeWidth={1.75} />
+                    <Ionicons name="notifications-outline" size={20} color={theme.colors.textMuted} />
                   </Pressable>
                 </View>
               </>
@@ -391,7 +417,8 @@ const styles = StyleSheet.create({
   },
   segmentBtn: {
     flex:            1,
-    paddingVertical: 10,
+    minHeight:       44,
+    justifyContent:  "center",
     borderRadius:    theme.radius.full,
     alignItems:      "center",
   },
@@ -404,53 +431,31 @@ const styles = StyleSheet.create({
     gap: theme.spacing.md, // 12px gaps between blocks
   },
   skeletonWrap: {
-    gap: theme.spacing.md,
+    gap:        theme.spacing.md,
+    alignItems: "center",
   },
-  heroCard: {
-    backgroundColor: theme.colors.surface,
-    borderRadius:    theme.radius.xl,
-    borderWidth:     1,
-    borderColor:     theme.colors.border,
-    paddingVertical: 28,
-    paddingHorizontal: theme.spacing.lg,
+  ringSkelly: {
+    alignSelf: "center",
+  },
+  heroBlock: {
     alignItems:      "center",
-    gap:             6,
+    paddingVertical: theme.spacing.sm,
+    gap:             theme.spacing.md,
   },
-  shareBtn: {
-    position:        "absolute",
-    top:             12,
-    right:           12,
-    width:           38,
-    height:          38,
-    borderRadius:    19,
-    alignItems:      "center",
-    justifyContent:  "center",
+  bestLine: {
+    fontFamily:  theme.fonts.bodySemiBold,
+    fontSize:    theme.fontSize.caption,
+    fontVariant: ["tabular-nums"],
   },
-  streakRow: {
-    flexDirection: "row",
-    alignItems:    "center",
-    gap:           8,
-  },
-  streakNum: {
-    fontFamily:         theme.fonts.heading,
-    fontSize:           theme.fontSize.hero,
-    lineHeight:         theme.fontSize.hero + 4,
-    color:              theme.colors.text,
-    fontVariant:        ["tabular-nums"],
-    includeFontPadding: false,
-  },
-  weekCard: {
-    backgroundColor: theme.colors.surface,
-    borderRadius:    theme.radius.xl,
-    borderWidth:     1,
-    borderColor:     theme.colors.border,
-    padding:         14,
+  weekWrap: {
+    width:     "100%",
+    marginTop: theme.spacing.xs,
   },
   utilRow: {
     flexDirection:  "row",
     justifyContent: "center",
     gap:            theme.spacing.md,
-    paddingTop:     4,
+    paddingTop:     theme.spacing.sm,
   },
   utilBtn: {
     width:           44,

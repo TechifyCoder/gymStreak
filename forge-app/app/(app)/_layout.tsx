@@ -3,6 +3,7 @@ import { StyleSheet, View, Pressable } from "react-native";
 import { Home, Calendar, User } from "lucide-react-native";
 import { theme } from "../../src/theme";
 import { AppText } from "../../src/components/AppText";
+import { useOfflineCheckinSync } from "../../src/checkin/useOfflineCheckinSync";
 import { useReminderSync } from "../../src/reminders/useReminderSync";
 import { useStudySync } from "../../src/study/useStudySync";
 import { useWidgetSync } from "../../src/widget/useWidgetSync";
@@ -77,6 +78,7 @@ export default function AppLayout() {
   useReminderSync();
   useWidgetSync();
   useStudySync();
+  useOfflineCheckinSync();
 
   return (
     <Tabs

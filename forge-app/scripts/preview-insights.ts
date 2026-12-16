@@ -16,12 +16,17 @@ import {
   studiedTodayShareLine,
   studyAvgOnStudyDaysLine,
   studyGoalDaysThisWeekLine,
+  studyGoalLast14Line,
   studyLastWeekTimeLine,
   studyLongestSessionLine,
   studyThisWeekTimeLine,
   studyUsualStartTimeLine,
   thisWeekLine,
+  usualTimeBucketLine,
   usualTimeLine,
+  MONTHS_GRAPH_CAPTION,
+  monthBarLabel,
+  statsUnlockLine,
 } from "../src/copy/insights";
 import { computeStudyInsights } from "../src/study/computeStudyInsights";
 import type { StudySessionDTO, StudySummary } from "../src/types/api";
@@ -107,3 +112,16 @@ const computed = computeStudyInsights({
 });
 console.log("\n=== Mid-week goal change fixture (<3 sessions hides usual start) ===");
 for (const s of computed.sentences) console.log("  -", s);
+
+console.log("\n=== Graph captions (C2b) ===");
+console.log("  unlock (0 days):", statsUnlockLine(0));
+console.log("  unlock (1 day):", statsUnlockLine(1));
+console.log("  unlock (5 days):", statsUnlockLine(5));
+console.log("  monthBar (0 gym days):", monthBarLabel(0, 0, false));
+console.log("  monthBar (22/26 past):", monthBarLabel(22, 26, false));
+console.log("  monthBar (7/12 current):", monthBarLabel(7, 12, true));
+console.log("  monthsCaption:", MONTHS_GRAPH_CAPTION);
+console.log("  usualTimeBucket (<7 hidden):", usualTimeBucketLine({ morning: 2, afternoon: 1, evening: 2, night: 0 }));
+console.log("  usualTimeBucket (evening):", usualTimeBucketLine({ morning: 2, afternoon: 1, evening: 5, night: 1 }));
+console.log("  studyGoalLast14 (9/14):", studyGoalLast14Line(9, 14));
+console.log("  studyGoalLast14 (1/1):", studyGoalLast14Line(1, 1));

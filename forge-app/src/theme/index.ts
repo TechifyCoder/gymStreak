@@ -2,13 +2,13 @@
 
 export const colors = {
   background:    "#0A0A0B",
-  surface:       "#121214",
+  surface:       "#131316",
   surfaceRaised: "#1A1A1D",
-  border:        "rgba(255, 255, 255, 0.07)",
+  border:        "rgba(255, 255, 255, 0.08)",
 
   text:      "#F5F3EF",
-  textMuted: "#8A8A93",
-  textFaint: "#55555C",
+  textMuted: "rgba(255, 255, 255, 0.6)",
+  textFaint: "rgba(255, 255, 255, 0.38)",
 
   accent:     "#FF7A1A",
   accentSoft: "rgba(255, 122, 26, 0.14)",
@@ -99,13 +99,13 @@ export const fonts = {
 
 export const fontSize = {
   caption:   12,
-  captionLg: 13,
+  captionLg: 12,
   body:      15,
-  bodyLg:    16,
-  title:     18,
+  bodyLg:    15,
+  title:     20,
   titleLg:   20,
   display:   32,
-  hero:      88,
+  hero:      64,
 } as const;
 
 // ─── Spacing (4pt scale) ──────────────────────────────────────────────────────
@@ -123,16 +123,16 @@ export const spacing = {
 // ─── Border radii ─────────────────────────────────────────────────────────────
 
 export const radius = {
-  sm:   8,
-  md:   12,
-  lg:   18,  // buttons
-  xl:   24,  // cards
-  full: 9999,
+  sm:   20,
+  md:   20,
+  lg:   999, // pill buttons
+  xl:   20,  // cards
+  full: 999, // chips, cells, circles
 } as const;
 
 // ─── Layout ───────────────────────────────────────────────────────────────────
 
-export const SCREEN_PADDING = 20;
+export const SCREEN_PADDING = 16;
 
 // ─── Convenience re-export ────────────────────────────────────────────────────
 
