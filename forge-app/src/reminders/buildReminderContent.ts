@@ -81,14 +81,14 @@ export function buildReminderContent(input: ReminderContentInput): ReminderConte
         : `Check in today to earn your ${nextMilestone}-day badge.`;
   } else if (streak !== null && streak > 0 && outcome === "reset") {
     title = `${streak}-day streak at risk`;
-    firstSentence = "Skip today and it resets to 0.";
+    firstSentence = "Skip today and your streak resets.";
     bestSentence = best !== null && best > 0 ? `Best: ${best} ${dayWord(best)}.` : null;
   } else if (streak !== null && streak > 0 && outcome === "forgiven") {
     title = `${streak}-day streak`;
     firstSentence =
       graceRemaining !== null
-        ? `Skip today and a grace day is used (${graceRemaining} left).`
-        : "Skip today and a grace day is used.";
+        ? `Skip today and a free pass is used (${graceRemaining} left).`
+        : "Skip today and a free pass is used.";
     bestSentence = best !== null && best > 0 ? `Best: ${best} ${dayWord(best)}.` : null;
   } else if (streak === 0 && best !== null && best > 0) {
     title = "Fresh start today";

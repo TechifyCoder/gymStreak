@@ -54,6 +54,15 @@ export interface WeekDay {
 
 export type TodayMissOutcome = "forgiven" | "reset" | null;
 
+export type TodayCheckinStatus = "none" | "started" | "completed";
+
+export interface StartCheckinResponse {
+  status:         "started" | "completed";
+  startedAt:      string;
+  canCompleteAt:  string;
+  minStayMinutes: number;
+}
+
 export interface GymSummary {
   currentStreak:            number;
   bestStreak:               number;
@@ -67,24 +76,34 @@ export interface GymSummary {
   graceRemainingThisMonth?: number;
   graceAllowance?:          number;
   todayMissOutcome?:        TodayMissOutcome;
+  todayStatus?:             TodayCheckinStatus;
+  startedAt?:               string | null;
+  canCompleteAt?:           string | null;
+  minStayMinutes?:          number;
   hasLocation:              boolean;
   week:                     WeekDay[];
 }
 
+export type HistoryHabit = "gym" | "study";
+
 export type HistoryDayStatus = "done" | "grace" | "missed" | "rest" | "none";
 
 export interface HistoryDay {
-  date:         string;
-  status:       HistoryDayStatus;
-  checkedInAt?: string;
+  date:             string;
+  status:           HistoryDayStatus;
+  checkedInAt?:     string;
+  verifiedSeconds?: number;
+  goalSeconds?:     number;
 }
 
 export interface HistoryStats {
-  done:           number;
-  grace:          number;
-  missed:         number;
-  rest:           number;
-  bestRunInMonth: number;
+  done:                   number;
+  grace:                  number;
+  missed:                 number;
+  rest?:                  number;
+  bestRunInMonth:         number;
+  totalSeconds?:          number;
+  longestSessionSeconds?: number;
 }
 
 export interface MonthHistoryResponse {
@@ -123,6 +142,64 @@ export interface StatsResponse {
   monthly:           StatsMonthlyEntry[];
   hasEnoughData:     boolean;
   generatedAt:       string;
+}
+
+export interface StudySessionFlags {
+  lowFrames?:  boolean;
+  clockDrift?: boolean;
+  [key: string]: boolean | number | string | undefined;
+}
+
+export interface PendingStudyGoal {
+  minutes:       number;
+  effectiveFrom: string;
+}
+
+export interface StudyGoalResponse {
+  currentGoalMinutes: number;
+  pendingGoal:        PendingStudyGoal | null;
+}
+
+export interface StudySummary {
+  todayVerifiedSeconds:    number;
+  goalSeconds:             number;
+  todayGoalSeconds?:       number;
+  goalMinutes?:            number;
+  pendingGoal?:            PendingStudyGoal | null;
+  goalMet:                 boolean;
+  sessionsToday?:          number;
+  remainingSeconds?:       number;
+  currentStreak:           number;
+  bestStreak:              number;
+  graceUsedThisMonth:      number;
+  graceRemainingThisMonth: number;
+  graceAllowance:          number;
+  todayMissOutcome:        TodayMissOutcome;
+  weekStatus:              WeekDay[];
+  nextMilestone:           number | null;
+  daysToNext:              number | null;
+}
+
+export interface StudySessionDTO {
+  id:               string;
+  day_ist:          string;
+  started_at:       string;
+  ended_at:         string;
+  verified_seconds: number;
+  frame_count:      number;
+  interval_seconds: number;
+  planned_seconds?: number | null;
+  flags:            StudySessionFlags;
+}
+
+export interface StudySessionUploadResponse {
+  session:   StudySessionDTO;
+  summary:   StudySummary;
+  newBadges: number[];
+}
+
+export interface StudySessionsListResponse {
+  sessions: StudySessionDTO[];
 }
 
 export interface ApiErrorBody {

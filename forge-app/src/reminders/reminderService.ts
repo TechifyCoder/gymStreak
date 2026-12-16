@@ -18,13 +18,14 @@ import {
   WEEKLY_SUMMARY_MINUTE,
 } from "./planReminders";
 import type { ReminderMissOutcome } from "./buildReminderContent";
-import type { BadgesResponse, GymHabit, GymSummary, StatsResponse } from "../types/api";
+import type { BadgesResponse, GymHabit, GymSummary, StatsResponse, TodayCheckinStatus } from "../types/api";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 export const REMINDER_CHANNEL_ID = "daily-reminder";
 export const REMINDER_SETTINGS_KEY = "reminder:settings";
 export const WEEKLY_SUMMARY_ID_PREFIX = "forge-weekly-";
+export const COMPLETE_REMINDER_ID_PREFIX = "forge-complete-";
 
 // Legacy keys from earlier phase (migrated once and deleted)
 const LEGACY_KEY_ENABLED = "forge:reminder:enabled";
@@ -60,6 +61,8 @@ export interface ReminderSnapshot {
   todayIsRestDay?:  boolean;
   offWeekdays?:     number[];
   todayDateIST:     string;
+  todayStatus?:     TodayCheckinStatus;
+  canCompleteAt?:   string | null;
   weeklySummary?:   WeeklySummarySnapshot | null;
 }
 
@@ -107,8 +110,12 @@ export function buildReminderSnapshot(
   if (!summary) return null;
 
   // Prefer server date from week strip when unambiguous, else format current IST date
+  const todayStatus: TodayCheckinStatus =
+    summary.todayStatus ?? (summary.checkedInToday ? "completed" : "none");
+  const isCompletedToday = todayStatus === "completed";
+
   const todayEntry = summary.week?.find((d) => d.status === "today")?.date;
-  const doneTodayEntry = summary.checkedInToday
+  const doneTodayEntry = isCompletedToday
     ? [...(summary.week ?? [])].reverse().find((d) => d.status === "done")?.date
     : undefined;
   const todayDateIST = todayEntry ?? doneTodayEntry ?? formatDateIST(new Date());
@@ -129,7 +136,7 @@ export function buildReminderSnapshot(
     : null;
 
   return {
-    checkedInToday:   summary.checkedInToday,
+    checkedInToday:   isCompletedToday,
     streak:           summary.currentStreak,
     bestStreak:       summary.bestStreak,
     graceRemaining:   summary.graceRemainingThisMonth ?? null,
@@ -139,6 +146,8 @@ export function buildReminderSnapshot(
     todayIsRestDay:   summary.todayIsRestDay,
     offWeekdays,
     todayDateIST,
+    todayStatus,
+    canCompleteAt:    summary.canCompleteAt ?? null,
     weeklySummary,
   };
 }
@@ -352,7 +361,7 @@ export function syncReminders(
       const planned = planReminders({
         now,
         time: { hour: settings.hour, minute: settings.minute },
-        checkedInToday:   snapshot.checkedInToday,
+        checkedInToday:   (snapshot.todayStatus ?? (snapshot.checkedInToday ? "completed" : "none")) === "completed",
         streak:           snapshot.streak,
         bestStreak:       snapshot.bestStreak,
         graceRemaining:   snapshot.graceRemaining,
@@ -362,6 +371,21 @@ export function syncReminders(
         offWeekdays:      snapshot.offWeekdays,
         todayDateIST:     snapshot.todayDateIST,
       });
+
+      // Schedule one-shot "Workout time done" alert when todayStatus is 'started'
+      if (snapshot.todayStatus === "started" && snapshot.canCompleteAt) {
+        const completeAt = new Date(snapshot.canCompleteAt);
+        if (Number.isFinite(completeAt.getTime()) && completeAt.getTime() > now.getTime() + 1_000) {
+          planned.push({
+            id: `${COMPLETE_REMINDER_ID_PREFIX}${snapshot.todayDateIST}`,
+            fireAt: completeAt,
+            content: {
+              title: "Workout time done",
+              body:  "Tap to complete today's check-in.",
+            },
+          });
+        }
+      }
 
       if (hasWeeklyData && settings.weeklySummaryEnabled && snapshot.weeklySummary) {
         planned.push(

@@ -7,14 +7,31 @@ const GET_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
 
 // ─── Error type ───────────────────────────────────────────────────────────────
 
+export interface ApiErrorExtras {
+  distanceMeters?:   number;
+  distanceM?:        number;
+  radiusM?:          number;
+  remainingSeconds?: number;
+}
+
 export class ApiError extends Error {
+  public readonly distanceMeters?: number;
+  public readonly distanceM?: number;
+  public readonly radiusM?: number;
+  public readonly remainingSeconds?: number;
+
   constructor(
     public readonly code: string,
     message: string,
     public readonly status: number,
+    extras?: ApiErrorExtras,
   ) {
     super(message);
     this.name = "ApiError";
+    this.distanceMeters = extras?.distanceMeters;
+    this.distanceM = extras?.distanceM;
+    this.radiusM = extras?.radiusM;
+    this.remainingSeconds = extras?.remainingSeconds;
   }
 }
 
@@ -109,12 +126,27 @@ async function executeRequest<T>(path: string, init: RequestInit): Promise<T> {
     }
 
     if (!res.ok) {
-      const err = json as { error?: { code?: string; message?: string } };
+      const err = json as {
+        error?: {
+          code?: string;
+          message?: string;
+          distanceMeters?: number;
+          distanceM?: number;
+          radiusM?: number;
+          remainingSeconds?: number;
+        };
+      };
       console.warn("[api] error body:", JSON.stringify(err));
       throw new ApiError(
         err.error?.code    ?? "UNKNOWN",
         err.error?.message ?? "Something went wrong",
         res.status,
+        {
+          distanceMeters:   err.error?.distanceMeters,
+          distanceM:        err.error?.distanceM,
+          radiusM:          err.error?.radiusM,
+          remainingSeconds: err.error?.remainingSeconds,
+        },
       );
     }
 

@@ -15,19 +15,22 @@ export const APP_VERSION = Constants.expoConfig?.version ?? "1.0.0";
 // ─── Query keys ───────────────────────────────────────────────────────────────
 
 export const queryKeys = {
-  summary:      ["summary"] as const,
-  habitGym:     ["habit", "gym"] as const,
-  badges:       ["badges"] as const,
-  stats:        ["stats"] as const,
-  historyRoot:  ["history"] as const,
-  history:      (month: string) => ["history", month] as const,
-  checkinsRoot: ["checkins"] as const,
-  checkins:     (from: string, to: string) => ["checkins", from, to] as const,
+  summary:       ["summary"] as const,
+  habitGym:      ["habit", "gym"] as const,
+  badges:        ["badges"] as const,
+  stats:         ["stats"] as const,
+  studySummary:  ["study", "summary"] as const,
+  studySessions: ["study", "sessions"] as const,
+  historyRoot:      ["history"] as const,
+  historyHabitRoot: (habit: "gym" | "study") => ["history", habit] as const,
+  history:          (habit: "gym" | "study", month: string) => ["history", habit, month] as const,
+  checkinsRoot:  ["checkins"] as const,
+  checkins:      (from: string, to: string) => ["checkins", from, to] as const,
 };
 
 // Whitelist of query roots allowed in AsyncStorage persistence.
 // Auth tokens and user secrets are NEVER persisted here.
-const PERSISTED_QUERY_ROOTS = new Set<string>(["summary", "habit", "checkins", "badges", "history", "stats"]);
+const PERSISTED_QUERY_ROOTS = new Set<string>(["summary", "habit", "checkins", "badges", "history", "stats", "study"]);
 
 export function shouldPersistQuery(query: Query): boolean {
   if (query.state.status !== "success") return false;

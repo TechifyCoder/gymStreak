@@ -217,6 +217,18 @@ export default function ProfileScreen() {
           </View>
           <ChevronRight size={16} color={theme.colors.textFaint} strokeWidth={1.75} />
         </Pressable>
+        <Divider />
+        <Pressable
+          style={styles.row}
+          onPress={() => router.push("/(app)/history")}
+        >
+          <Calendar size={18} color={theme.colors.accent} strokeWidth={1.75} />
+          <View style={styles.rowText}>
+            <AppText style={styles.rowTitle}>History</AppText>
+            <AppText style={styles.rowSub}>Gym and Study streak calendar</AppText>
+          </View>
+          <ChevronRight size={16} color={theme.colors.textFaint} strokeWidth={1.75} />
+        </Pressable>
       </Card>
 
       {/* ── App info ────────────────────────────────────────────────────────── */}

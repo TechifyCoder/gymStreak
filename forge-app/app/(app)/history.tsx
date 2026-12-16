@@ -1,13 +1,16 @@
 /**
- * History calendar screen — powered by GET /api/v1/habits/gym/history?month=YYYY-MM.
+ * History calendar screen — shared for Gym and Study via habit switch.
+ *   - gym:   GET /api/v1/habits/gym/history?month=YYYY-MM
+ *   - study: GET /api/v1/study/history?month=YYYY-MM
  *
  * Route: app/(app)/history.tsx
  * Features:
+ * - Gym | Study segmented switch (defaults to incoming route param or Gym)
  * - Prev / next buttons + left/right swipe (disabled at firstMonth / currentMonth)
  * - 150ms fade transition on month change + background prefetch of previous month
  * - 7-column Monday-first rounded-square grid with non-color cues (icon/shape)
- * - Minimal bottom sheet on day tap (date + status in Asia/Kolkata only)
- * - Legend, monthly stats (Done, Grace, Missed, Best run), skeleton/empty/error states
+ * - Bottom sheet on day tap (Gym: check-in time; Study: studied time + that day's goal)
+ * - Legend, monthly stats, skeleton/empty/error states, persisted offline cache
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -20,6 +23,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import { useLocalSearchParams } from "expo-router";
 import { useIsRestoring, useQueryClient } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import {
@@ -44,10 +48,15 @@ import {
   todayDateIST,
   useMonthHistory,
 } from "../../src/hooks/useMonthHistory";
+import {
+  FREE_PASS_EXPLANATION,
+  LABELS,
+  formatStudyDuration,
+} from "../../src/copy/insights";
 import { useSlowLoading } from "../../src/hooks/useSlowLoading";
 import { queryKeys } from "../../src/lib/queryClient";
 import { theme } from "../../src/theme";
-import type { HistoryDay, HistoryDayStatus } from "../../src/types/api";
+import type { HistoryDay, HistoryDayStatus, HistoryHabit } from "../../src/types/api";
 
 const WEEKDAY_HEADERS = ["M", "T", "W", "T", "F", "S", "S"] as const;
 const MONTH_NAMES = [
@@ -102,14 +111,31 @@ function formatTimeIST(iso: string): string {
   }).format(dt);
 }
 
-function statusTextForSheet(day: HistoryDay, isTodayPending: boolean): string {
+function statusTextForSheet(
+  day: HistoryDay,
+  habit: HistoryHabit,
+  isTodayPending: boolean,
+): string {
+  if (habit === "study") {
+    switch (day.status) {
+      case "done":
+        return "Goal reached";
+      case "grace":
+        return "Free pass used";
+      case "missed":
+        return "Missed - streak reset";
+      case "rest":
+      case "none":
+        return isTodayPending ? "Today - keep going" : "No record";
+    }
+  }
   switch (day.status) {
     case "done":
       return day.checkedInAt
         ? `Checked in at ${formatTimeIST(day.checkedInAt)}`
         : "Checked in";
     case "grace":
-      return "Grace day used";
+      return "Free pass used.";
     case "missed":
       return "Missed - streak reset";
     case "rest":
@@ -119,14 +145,27 @@ function statusTextForSheet(day: HistoryDay, isTodayPending: boolean): string {
   }
 }
 
-function statusA11yLabel(day: HistoryDay, isToday: boolean, isTodayPending: boolean): string {
+function statusA11yLabel(
+  day: HistoryDay,
+  habit: HistoryHabit,
+  isToday: boolean,
+  isTodayPending: boolean,
+): string {
   const labelDate = formatA11yDate(day.date);
-  if (isToday && isTodayPending) return `${labelDate}, today, pending check-in`;
+  if (isToday && isTodayPending) {
+    return habit === "study"
+      ? `${labelDate}, today, pending study goal`
+      : `${labelDate}, today, pending check-in`;
+  }
   switch (day.status) {
     case "done":
-      return isToday ? `${labelDate}, today, checked in` : `${labelDate}, checked in`;
+      return habit === "study"
+        ? `${labelDate}, goal reached`
+        : isToday
+          ? `${labelDate}, today, checked in`
+          : `${labelDate}, checked in`;
     case "grace":
-      return `${labelDate}, grace day used`;
+      return `${labelDate}, free pass used`;
     case "missed":
       return `${labelDate}, missed`;
     case "rest":
@@ -137,16 +176,28 @@ function statusA11yLabel(day: HistoryDay, isToday: boolean, isTodayPending: bool
 }
 
 export default function HistoryScreen() {
+  const params = useLocalSearchParams<{ habit?: string }>();
   const queryClient = useQueryClient();
   const isRestoring = useIsRestoring();
   const initialMonth = useMemo(() => currentMonthIST(), []);
   const todayIST = useMemo(() => todayDateIST(), []);
 
+  const [habit, setHabit] = useState<HistoryHabit>(
+    params.habit === "study" ? "study" : "gym",
+  );
   const [month, setMonth] = useState<string>(initialMonth);
   const [selectedDay, setSelectedDay] = useState<HistoryDay | null>(null);
   const fadeAnim = useRef(new Animated.Value(1)).current;
 
-  const historyQuery = useMonthHistory(month);
+  useEffect(() => {
+    if (params.habit === "study" || params.habit === "gym") {
+      setHabit(params.habit);
+      setMonth(currentMonthIST());
+      setSelectedDay(null);
+    }
+  }, [params.habit]);
+
+  const historyQuery = useMonthHistory(habit, month);
   const data = historyQuery.data;
 
   const firstMonth = data?.firstMonth ?? null;
@@ -161,7 +212,7 @@ export default function HistoryScreen() {
     !hasCachedData && !isRestoring && historyQuery.isError && !historyQuery.isFetching;
   const isSlowLoading = useSlowLoading(isInitialLoading, 5_000);
 
-  // Fade transition on month change (150ms)
+  // Fade transition on month or habit change (150ms)
   useEffect(() => {
     fadeAnim.setValue(0);
     Animated.timing(fadeAnim, {
@@ -169,21 +220,30 @@ export default function HistoryScreen() {
       duration:        150,
       useNativeDriver: true,
     }).start();
-  }, [month, fadeAnim]);
+  }, [month, habit, fadeAnim]);
 
   // Prefetch previous month in the background once bounds are known
   const prefetchedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!firstMonth) return;
     const prev = shiftMonth(month, -1);
-    if (prev < firstMonth || prefetchedRef.current.has(prev)) return;
-    prefetchedRef.current.add(prev);
+    const key = `${habit}:${prev}`;
+    if (prev < firstMonth || prefetchedRef.current.has(key)) return;
+    prefetchedRef.current.add(key);
     void queryClient.prefetchQuery({
-      queryKey:  queryKeys.history(prev),
-      queryFn:   () => fetchMonthHistory(prev),
+      queryKey:  queryKeys.history(habit, prev),
+      queryFn:   () => fetchMonthHistory(habit, prev),
       staleTime: PAST_MONTH_STALE_MS,
     });
-  }, [month, firstMonth, queryClient]);
+  }, [habit, month, firstMonth, queryClient]);
+
+  const handleSwitchHabit = (nextHabit: HistoryHabit) => {
+    if (nextHabit === habit) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSelectedDay(null);
+    setHabit(nextHabit);
+    setMonth(currentMonthIST());
+  };
 
   const goPrev = useCallback(() => {
     if (!canGoPrev) return;
@@ -244,6 +304,29 @@ export default function HistoryScreen() {
           />
         }
       >
+        {/* Habit switch: Gym | Study */}
+        <View style={styles.segmentWrap}>
+          {(["gym", "study"] as const).map((item) => {
+            const active = habit === item;
+            return (
+              <Pressable
+                key={item}
+                style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                onPress={() => handleSwitchHabit(item)}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+              >
+                <AppText
+                  variant="bodySemiBold"
+                  color={active ? theme.colors.accent : theme.colors.textMuted}
+                >
+                  {item === "gym" ? "Gym" : "Study"}
+                </AppText>
+              </Pressable>
+            );
+          })}
+        </View>
+
         {/* Header: Month + Year with Prev / Next */}
         <View style={styles.header}>
           <Pressable
@@ -321,30 +404,37 @@ export default function HistoryScreen() {
                     ...days.map((day) => {
                       const isToday = day.date === todayIST;
                       const isTodayPending = isToday && Boolean(data?.todayPending);
+                      const cellStatus: HistoryDayStatus =
+                        habit === "study" && day.status === "rest" ? "none" : day.status;
                       const dayNum = String(Number(day.date.slice(-2)));
                       return (
                         <View key={day.date} style={styles.cellWrap}>
                           <Pressable
                             style={[
                               styles.cell,
-                              getCellStyle(day.status),
+                              getCellStyle(cellStatus),
                               isToday && styles.todayRing,
                             ]}
                             onPress={() => handleDayPress(day)}
                             accessibilityRole="button"
-                            accessibilityLabel={statusA11yLabel(day, isToday, isTodayPending)}
+                            accessibilityLabel={statusA11yLabel(
+                              { ...day, status: cellStatus },
+                              habit,
+                              isToday,
+                              isTodayPending,
+                            )}
                           >
                             <AppText
                               variant="captionMedium"
                               style={[
                                 styles.cellNumber,
-                                { color: getDayNumberColor(day.status, isToday) },
+                                { color: getDayNumberColor(cellStatus, isToday) },
                               ]}
                             >
                               {dayNum}
                             </AppText>
                             <View style={styles.cueSlot}>
-                              {renderStatusCue(day.status, isTodayPending)}
+                              {renderStatusCue(cellStatus, isTodayPending)}
                             </View>
                           </Pressable>
                         </View>
@@ -365,7 +455,7 @@ export default function HistoryScreen() {
               </AppText>
             )}
 
-            {/* Legend row (4 items, color + non-color cue) */}
+            {/* Legend row (color + non-color cue; no Rest for Study) */}
             <View style={styles.legend}>
               <LegendItem
                 bg={theme.colors.success}
@@ -376,7 +466,7 @@ export default function HistoryScreen() {
               <LegendItem
                 bg={theme.colors.graceSoft}
                 border={theme.colors.grace}
-                label="Grace"
+                label={LABELS.freePass}
                 icon={<Shield size={10} color={theme.colors.grace} strokeWidth={1.75} />}
               />
               <LegendItem
@@ -385,22 +475,42 @@ export default function HistoryScreen() {
                 label="Missed"
                 icon={<X size={10} color={theme.colors.missed} strokeWidth={2.25} />}
               />
-              <LegendItem
-                bg={theme.colors.surfaceRaised}
-                border={theme.colors.border}
-                label="Rest"
-                icon={<Minus size={10} color={theme.colors.textMuted} strokeWidth={2.25} />}
-              />
+              {habit === "gym" && (
+                <LegendItem
+                  bg={theme.colors.surfaceRaised}
+                  border={theme.colors.border}
+                  label="Rest"
+                  icon={<Minus size={10} color={theme.colors.textMuted} strokeWidth={2.25} />}
+                />
+              )}
             </View>
 
             {/* Monthly stats row */}
             {data && (
-              <View style={styles.statsRow}>
-                <MiniStat label="Done" value={data.stats.done} color={theme.colors.success} />
-                <MiniStat label="Grace" value={data.stats.grace} color={theme.colors.grace} />
-                <MiniStat label="Missed" value={data.stats.missed} color={theme.colors.missed} />
-                <MiniStat label="Best run" value={data.stats.bestRunInMonth} color={theme.colors.text} />
-              </View>
+              <>
+                {habit === "study" ? (
+                  <View style={styles.statsRow}>
+                    <MiniStat label="Days done" value={String(data.stats.done)} color={theme.colors.success} />
+                    <MiniStat label="Free passes used" value={String(data.stats.grace)} color={theme.colors.grace} />
+                    <MiniStat label="Missed" value={String(data.stats.missed)} color={theme.colors.missed} />
+                    <MiniStat
+                      label="Total time"
+                      value={formatStudyDuration(data.stats.totalSeconds ?? 0)}
+                      color={theme.colors.text}
+                    />
+                  </View>
+                ) : (
+                  <View style={styles.statsRow}>
+                    <MiniStat label="Done" value={String(data.stats.done)} color={theme.colors.success} />
+                    <MiniStat label={LABELS.freePass} value={String(data.stats.grace)} color={theme.colors.grace} />
+                    <MiniStat label="Missed" value={String(data.stats.missed)} color={theme.colors.missed} />
+                    <MiniStat label={LABELS.longestStreakThisMonth} value={String(data.stats.bestRunInMonth)} color={theme.colors.text} />
+                  </View>
+                )}
+                <AppText variant="caption" color={theme.colors.textFaint} style={styles.emptyText}>
+                  {FREE_PASS_EXPLANATION}
+                </AppText>
+              </>
             )}
           </Animated.View>
         )}
@@ -422,9 +532,22 @@ export default function HistoryScreen() {
                 <AppText variant="title" style={styles.sheetDate}>
                   {formatDaySheetDate(selectedDay.date)}
                 </AppText>
+                {habit === "study" && (
+                  <>
+                    <AppText variant="bodySemiBold" color={theme.colors.text} style={styles.sheetStatus}>
+                      Studied {formatStudyDuration(selectedDay.verifiedSeconds ?? 0)}
+                    </AppText>
+                    {selectedDay.goalSeconds !== undefined && (
+                      <AppText variant="caption" color={theme.colors.textMuted} style={styles.sheetStatus}>
+                        Goal was {formatStudyDuration(selectedDay.goalSeconds)}
+                      </AppText>
+                    )}
+                  </>
+                )}
                 <AppText variant="body" color={theme.colors.textMuted} style={styles.sheetStatus}>
                   {statusTextForSheet(
                     selectedDay,
+                    habit,
                     selectedDay.date === todayIST && Boolean(data?.todayPending),
                   )}
                 </AppText>
@@ -516,13 +639,18 @@ function LegendItem({
   );
 }
 
-function MiniStat({ label, value, color }: { label: string; value: number; color: string }) {
+function MiniStat({ label, value, color }: { label: string; value: string; color: string }) {
+  const compact = value.length > 5;
   return (
     <View style={styles.statCard}>
-      <AppText variant="titleLg" style={[styles.statValue, { color }]}>
-        {String(value)}
+      <AppText
+        variant="titleLg"
+        style={[styles.statValue, compact && styles.statValueCompact, { color }]}
+        numberOfLines={1}
+      >
+        {value}
       </AppText>
-      <AppText variant="caption" color={theme.colors.textFaint} numberOfLines={1}>
+      <AppText variant="caption" color={theme.colors.textFaint} numberOfLines={2} style={{ textAlign: "center" }}>
         {label}
       </AppText>
     </View>
@@ -535,6 +663,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: theme.screenPadding,
     paddingTop:        12,
     paddingBottom:     32,
+  },
+  segmentWrap: {
+    flexDirection:   "row",
+    backgroundColor: theme.colors.surface,
+    borderRadius:    theme.radius.full,
+    borderWidth:     1,
+    borderColor:     theme.colors.border,
+    padding:         4,
+    marginBottom:    16,
+  },
+  segmentBtn: {
+    flex:            1,
+    minHeight:       40,
+    borderRadius:    theme.radius.full,
+    alignItems:      "center",
+    justifyContent:  "center",
+  },
+  segmentBtnActive: {
+    backgroundColor: theme.colors.accentSoft,
   },
   header: {
     flexDirection:  "row",
@@ -662,6 +809,9 @@ const styles = StyleSheet.create({
     fontFamily:  theme.fonts.heading,
     fontSize:    20,
     fontVariant: ["tabular-nums"],
+  },
+  statValueCompact: {
+    fontSize: 13,
   },
   sheetBackdrop: {
     flex:            1,

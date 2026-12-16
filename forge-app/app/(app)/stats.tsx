@@ -11,7 +11,7 @@
  * - Insight cards (Average check-in time, Best day), hidden when null
  * - Last 6 months bars drawn with plain Views (highest ratio in green)
  */
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Pressable,
   RefreshControl,
@@ -20,7 +20,7 @@ import {
   View,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { useIsRestoring } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { ChevronLeft, Clock, CalendarDays, BarChart3 } from "lucide-react-native";
@@ -30,10 +30,23 @@ import { CacheStatusBanner } from "../../src/components/CacheStatusBanner";
 import { ErrorState } from "../../src/components/ErrorState";
 import { Screen } from "../../src/components/Screen";
 import { Skeleton } from "../../src/components/Skeleton";
+import {
+  LABELS,
+  bestDayLine,
+  buildingStatsLine,
+  daysShowedUpLine,
+  formatStudyDuration,
+  lastWeekLine,
+  thisWeekLine,
+  usualTimeLine,
+} from "../../src/copy/insights";
+import { todayDateIST } from "../../src/hooks/useMonthHistory";
 import { useSlowLoading } from "../../src/hooks/useSlowLoading";
 import { useStats } from "../../src/hooks/useStats";
+import { computeStudyInsights } from "../../src/study/computeStudyInsights";
+import { useStudySessions, useStudySummary } from "../../src/study/useStudySummary";
 import { theme } from "../../src/theme";
-import type { StatsMonthlyEntry, StatsResponse } from "../../src/types/api";
+import type { HistoryHabit, StatsMonthlyEntry, StatsResponse } from "../../src/types/api";
 
 const WAKING_MESSAGE =
   "Waking up the server. The first open after a break can take up to a minute.";
@@ -69,20 +82,57 @@ function dayWord(count: number): string {
 }
 
 export default function StatsScreen() {
+  const params = useLocalSearchParams<{ habit?: string }>();
   const isRestoring = useIsRestoring();
-  const statsQuery = useStats();
-  const data = statsQuery.data;
+  const [habit, setHabit] = useState<HistoryHabit>(
+    params.habit === "study" ? "study" : "gym",
+  );
 
-  const hasCachedData = data != null;
+  useEffect(() => {
+    if (params.habit === "study" || params.habit === "gym") {
+      setHabit(params.habit);
+    }
+  }, [params.habit]);
+
+  const statsQuery = useStats();
+  const studySummaryQuery = useStudySummary();
+  const studySessionsQuery = useStudySessions();
+
+  const data = statsQuery.data;
+  const studySummary = studySummaryQuery.data;
+  const studySessions = studySessionsQuery.data?.sessions ?? [];
+  const todayIST = useMemo(() => todayDateIST(), []);
+
+  const studyInsights = useMemo(
+    () => computeStudyInsights({ sessions: studySessions, summary: studySummary, todayIST }),
+    [studySessions, studySummary, todayIST],
+  );
+
+  const isStudy = habit === "study";
+  const hasCachedData = isStudy ? studySummary != null : data != null;
+  const activeFetching = isStudy
+    ? studySummaryQuery.isFetching || studySessionsQuery.isFetching
+    : statsQuery.isFetching;
+  const activeError = isStudy
+    ? studySummaryQuery.isError && studySessionsQuery.isError
+    : statsQuery.isError;
   const isInitialLoading =
-    !hasCachedData && (isRestoring || statsQuery.isFetching || !statsQuery.isError);
+    !hasCachedData && (isRestoring || activeFetching || !activeError);
   const showFullError =
-    !hasCachedData && !isRestoring && statsQuery.isError && !statsQuery.isFetching;
+    !hasCachedData && !isRestoring && activeError && !activeFetching;
   const isSlowLoading = useSlowLoading(isInitialLoading, 5_000);
 
   const handleBack = () => {
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     router.back();
+  };
+
+  const handleRefresh = () => {
+    if (isStudy) {
+      void Promise.all([studySummaryQuery.refetch(), studySessionsQuery.refetch()]);
+    } else {
+      void statsQuery.refetch();
+    }
   };
 
   return (
@@ -92,8 +142,8 @@ export default function StatsScreen() {
         contentContainerStyle={styles.scroll}
         refreshControl={
           <RefreshControl
-            refreshing={hasCachedData && statsQuery.isRefetching}
-            onRefresh={() => void statsQuery.refetch()}
+            refreshing={hasCachedData && activeFetching}
+            onRefresh={handleRefresh}
             tintColor={theme.colors.accent}
             colors={[theme.colors.accent]}
           />
@@ -115,10 +165,37 @@ export default function StatsScreen() {
           <View style={styles.headerSpacer} />
         </View>
 
+        {/* Habit switch: Gym | Study */}
+        <View style={styles.segmentWrap}>
+          {(["gym", "study"] as const).map((item) => {
+            const active = habit === item;
+            return (
+              <Pressable
+                key={item}
+                style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                onPress={() => {
+                  if (item === habit) return;
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  setHabit(item);
+                }}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+              >
+                <AppText
+                  variant="bodySemiBold"
+                  color={active ? theme.colors.accent : theme.colors.textMuted}
+                >
+                  {item === "gym" ? "Gym" : "Study"}
+                </AppText>
+              </Pressable>
+            );
+          })}
+        </View>
+
         {hasCachedData && (
           <CacheStatusBanner
-            isFetching={statsQuery.isFetching}
-            isError={statsQuery.isError}
+            isFetching={activeFetching}
+            isError={activeError}
           />
         )}
 
@@ -127,7 +204,7 @@ export default function StatsScreen() {
             title="Couldn't load stats"
             message="Could not load stats. Please try again."
             retryLabel="Retry"
-            onRetry={() => void statsQuery.refetch()}
+            onRetry={handleRefresh}
           />
         )}
 
@@ -135,22 +212,74 @@ export default function StatsScreen() {
           <StatsSkeleton showWakingText={isSlowLoading} />
         )}
 
-        {data && !data.hasEnoughData && (
+        {!isStudy && data && !data.hasEnoughData && (
           <View style={styles.unlockCard}>
             <View style={styles.unlockIcon}>
               <BarChart3 size={28} color={theme.colors.accent} strokeWidth={1.75} />
             </View>
             <AppText variant="title" style={styles.unlockTitle}>
-              Building your stats - check in for 7 days to unlock them
-            </AppText>
-            <AppText variant="body" color={theme.colors.textMuted} style={styles.unlockSub}>
-              {data.totalCheckins} {dayWord(data.totalCheckins)} done so far
+              {buildingStatsLine(data.totalCheckins)}
             </AppText>
           </View>
         )}
 
-        {data && data.hasEnoughData && (
+        {!isStudy && data && data.hasEnoughData && (
           <StatsContent data={data} />
+        )}
+
+        {isStudy && studySummary && (
+          <View style={styles.content}>
+            <View style={styles.row}>
+              <View style={styles.metricCard}>
+                <AppText variant="heading" style={[styles.bigValue, styles.accentValue]}>
+                  {String(studySummary.currentStreak)}
+                </AppText>
+                <AppText variant="caption" color={theme.colors.textMuted}>
+                  Current streak
+                </AppText>
+              </View>
+
+              <View style={styles.bestStreakCard}>
+                <LinearGradient
+                  colors={[theme.colors.successSoft, theme.colors.surface]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 0, y: 1 }}
+                  style={[StyleSheet.absoluteFill, { borderRadius: theme.radius.xl }]}
+                />
+                <AppText variant="heading" style={[styles.bigValue, styles.bestValue]}>
+                  {String(studySummary.bestStreak)}
+                </AppText>
+                <AppText variant="caption" color={theme.colors.textMuted}>
+                  Best streak
+                </AppText>
+              </View>
+            </View>
+
+            <View style={styles.wideCard}>
+              <AppText variant="bodySemiBold">Today</AppText>
+              <AppText variant="body" color={theme.colors.textMuted}>
+                {formatStudyDuration(studySummary.todayVerifiedSeconds)} of{" "}
+                {formatStudyDuration(studySummary.todayGoalSeconds ?? studySummary.goalSeconds)}
+              </AppText>
+            </View>
+
+            <View style={styles.wideCard}>
+              <AppText variant="bodySemiBold">Insights</AppText>
+              {studyInsights.sentences.length === 0 ? (
+                <AppText variant="body" color={theme.colors.textMuted}>
+                  Record a few study sessions to unlock insights.
+                </AppText>
+              ) : (
+                <View style={styles.studyInsightList}>
+                  {studyInsights.sentences.map((line) => (
+                    <AppText key={line} variant="body" style={styles.studyInsightLine}>
+                      {line}
+                    </AppText>
+                  ))}
+                </View>
+              )}
+            </View>
+          </View>
         )}
       </ScrollView>
     </Screen>
@@ -160,38 +289,40 @@ export default function StatsScreen() {
 // ─── Main content ─────────────────────────────────────────────────────────────
 
 function StatsContent({ data }: { data: StatsResponse }) {
-  const consistencyPct = data.consistency30.percent;
-  const clampedBarPct = consistencyPct !== null ? Math.max(0, Math.min(100, consistencyPct)) : 0;
+  const showUpLine = daysShowedUpLine(data.consistency30.done, data.consistency30.scheduled);
+  const clampedBarPct =
+    data.consistency30.scheduled > 0
+      ? Math.max(0, Math.min(100, Math.round((data.consistency30.done / data.consistency30.scheduled) * 100)))
+      : 0;
 
-  const hasAvgTime = data.avgCheckinMinutes !== null;
-  const hasBestDay = data.bestWeekday !== null;
-  const showInsights = hasAvgTime || hasBestDay;
+  const avgLine = usualTimeLine(data.avgCheckinMinutes);
+  const bestLine = bestDayLine(data.bestWeekday);
+  const showInsights = avgLine !== null || bestLine !== null;
 
   return (
     <View style={styles.content}>
-      {/* Top row: Consistency + Total check-ins */}
+      {/* Top row: Days you showed up + Total workouts */}
       <View style={styles.row}>
-        <View style={styles.metricCard}>
-          <AppText variant="heading" style={styles.bigValue}>
-            {consistencyPct !== null ? `${consistencyPct}%` : "—"}
-          </AppText>
-          <AppText variant="caption" color={theme.colors.textMuted}>
-            Consistency
-          </AppText>
-          <AppText variant="caption" color={theme.colors.textFaint}>
-            last 30 days
-          </AppText>
-          <View style={styles.progressTrack}>
-            <View style={[styles.progressFill, { width: `${clampedBarPct}%` }]} />
+        {showUpLine && (
+          <View style={styles.metricCard}>
+            <AppText variant="captionMedium" color={theme.colors.textMuted}>
+              {LABELS.daysShowedUp}
+            </AppText>
+            <AppText variant="body" color={theme.colors.text} style={styles.metricSentence}>
+              {showUpLine}
+            </AppText>
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, { width: `${clampedBarPct}%` }]} />
+            </View>
           </View>
-        </View>
+        )}
 
         <View style={styles.metricCard}>
           <AppText variant="heading" style={styles.bigValue}>
             {String(data.totalCheckins)}
           </AppText>
           <AppText variant="caption" color={theme.colors.textMuted}>
-            Total check-ins
+            {LABELS.totalWorkouts}
           </AppText>
         </View>
       </View>
@@ -234,25 +365,19 @@ function StatsContent({ data }: { data: StatsResponse }) {
       {/* Insight cards (hide any card whose value is null) */}
       {showInsights && (
         <View style={styles.row}>
-          {hasAvgTime && data.avgCheckinMinutes !== null && (
+          {avgLine && (
             <View style={styles.insightCard}>
               <Clock size={18} color={theme.colors.accent} strokeWidth={1.75} />
-              <AppText variant="titleLg" style={styles.insightValue}>
-                {formatMinutes12h(data.avgCheckinMinutes)}
-              </AppText>
-              <AppText variant="caption" color={theme.colors.textMuted}>
-                Average check-in time
+              <AppText variant="bodyMedium" style={styles.insightSentence}>
+                {avgLine}
               </AppText>
             </View>
           )}
-          {hasBestDay && data.bestWeekday !== null && (
+          {bestLine && (
             <View style={styles.insightCard}>
               <CalendarDays size={18} color={theme.colors.rest} strokeWidth={1.75} />
-              <AppText variant="titleLg" style={styles.insightValue}>
-                {WEEKDAY_NAMES[data.bestWeekday.weekday] ?? "—"}
-              </AppText>
-              <AppText variant="caption" color={theme.colors.textMuted}>
-                Best day
+              <AppText variant="bodyMedium" style={styles.insightSentence}>
+                {bestLine}
               </AppText>
             </View>
           )}
@@ -284,7 +409,7 @@ function WeekCard({
   return (
     <View style={styles.wideCard}>
       <AppText variant="bodySemiBold" style={styles.weekHeading}>
-        This week {thisWeekDone} of {thisWeekScheduled}
+        {thisWeekLine(thisWeekDone, thisWeekScheduled)}
       </AppText>
 
       {pillCount > 0 ? (
@@ -301,12 +426,12 @@ function WeekCard({
         </View>
       ) : (
         <AppText variant="caption" color={theme.colors.textFaint}>
-          No scheduled days yet
+          No gym days yet this week.
         </AppText>
       )}
 
       <AppText variant="caption" color={theme.colors.textMuted}>
-        Last week: {lastWeekDone} of {lastWeekScheduled}
+        {lastWeekLine(lastWeekDone, lastWeekScheduled)}
       </AppText>
     </View>
   );
@@ -427,6 +552,32 @@ const styles = StyleSheet.create({
     fontSize:   20,
     color:      theme.colors.text,
   },
+  segmentWrap: {
+    flexDirection:   "row",
+    backgroundColor: theme.colors.surface,
+    borderRadius:    theme.radius.full,
+    borderWidth:     1,
+    borderColor:     theme.colors.border,
+    padding:         4,
+    marginBottom:    16,
+  },
+  segmentBtn: {
+    flex:            1,
+    minHeight:       40,
+    borderRadius:    theme.radius.full,
+    alignItems:      "center",
+    justifyContent:  "center",
+  },
+  segmentBtnActive: {
+    backgroundColor: theme.colors.accentSoft,
+  },
+  studyInsightList: {
+    gap: 10,
+  },
+  studyInsightLine: {
+    lineHeight:  21,
+    fontVariant: ["tabular-nums"],
+  },
   content: {
     gap: 12,
   },
@@ -530,6 +681,16 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
     color:       theme.colors.text,
     textAlign:   "center",
+  },
+  metricSentence: {
+    textAlign:  "center",
+    lineHeight: 20,
+    fontVariant: ["tabular-nums"],
+  },
+  insightSentence: {
+    textAlign:  "center",
+    lineHeight: 20,
+    fontVariant: ["tabular-nums"],
   },
   chartRow: {
     flexDirection:  "row",

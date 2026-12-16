@@ -2,7 +2,7 @@
   "expo": {
     "name": "Forge",
     "slug": "forge",
-    "version": "1.5.0",
+    "version": "1.13.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "scheme": "forge",
@@ -14,7 +14,7 @@
     },
     "android": {
       "package": "com.satish.forge",
-      "versionCode": 6,
+      "versionCode": 14,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0A0A0B"
@@ -64,7 +64,36 @@
           }
         }
       ],
-      "expo-asset"
+      "expo-asset",
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "ForgeSmall",
+              "label": "Forge Streak",
+              "description": "Shows your current gym streak and today's check-in status.",
+              "minWidth": "110dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 2,
+              "targetCellHeight": 2,
+              "resizeMode": "none",
+              "updatePeriodMillis": 1800000
+            },
+            {
+              "name": "ForgeWide",
+              "label": "Forge Streak & Progress",
+              "description": "Shows your gym streak, best streak, status, and next badge countdown.",
+              "minWidth": "250dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal",
+              "updatePeriodMillis": 1800000
+            }
+          ]
+        }
+      ]
     ],
     "extra": {
       "router": {

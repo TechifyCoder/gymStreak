@@ -32,19 +32,19 @@ export function buildWeeklySummaryContent(
   if (done === 0) {
     return {
       title: "New week, fresh start",
-      body:  `Your best streak is ${bestStreak} ${dayWord(bestStreak)}. One check-in starts the next one.`,
+      body:  `Best was ${bestStreak} ${dayWord(bestStreak)}. One workout starts again.`,
     };
   }
 
   if (scheduled > 0 && done === scheduled) {
     return {
       title: "Perfect week",
-      body:  `${scheduled} of ${scheduled} ${dayWord(scheduled)}. Streak: ${streak} ${dayWord(streak)}.`,
+      body:  `You went ${scheduled} of ${scheduled} ${dayWord(scheduled)} this week.`,
     };
   }
 
   return {
-    title: `Week done: ${done} of ${scheduled} ${dayWord(scheduled)}`,
+    title: `You went ${done} of ${scheduled} ${dayWord(scheduled)} this week.`,
     body:  `Streak: ${streak} ${dayWord(streak)}. Best: ${bestStreak} ${dayWord(bestStreak)}.`,
   };
 }

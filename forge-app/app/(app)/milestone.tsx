@@ -34,8 +34,9 @@ import { useQueryClient } from "@tanstack/react-query";
 
 import { theme } from "../../src/theme";
 import { useAuth } from "../../src/auth/AuthContext";
+import { getBadgeInfo, TIER_COLORS, type BadgeHabit } from "../../src/badges/badgeCatalog";
+import { BadgeMedal } from "../../src/badges/BadgeMedal";
 import { AppText } from "../../src/components/AppText";
-import { Badge } from "../../src/components/Badge";
 import { markBadgesSeen } from "../../src/lib/badgeStorage";
 import { queryKeys } from "../../src/lib/queryClient";
 import type { BadgesResponse, BadgeTier } from "../../src/types/api";
@@ -103,28 +104,35 @@ function Particle({ color, angle, delay, size, dist }: ParticleProps) {
 export default function MilestoneScreen() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
-  const { n, tier: tierParam, unseen: unseenParam, preview } = useLocalSearchParams<{
+  const { n, tier: tierParam, unseen: unseenParam, preview, habit } = useLocalSearchParams<{
     n?:       string;
     tier?:    string;
     unseen?:  string;
     preview?: string;
+    habit?:   string;
   }>();
 
   const milestone = parseInt(n ?? "0", 10);
   const isPreview = preview === "1";
+  const isStudyHabit = habit === "Study";
+  const badgeHabit: BadgeHabit = isStudyHabit ? "study" : "gym";
+  const badgeInfo = getBadgeInfo(badgeHabit, milestone);
 
-  // Resolve tier from route param first, then server-cached badges list
+  // Resolve tier from catalog/param (single source of truth)
   const cachedBadges = queryClient.getQueryData<BadgesResponse>(queryKeys.badges);
   const tier: BadgeTier = useMemo(() => {
     if (tierParam && VALID_TIERS.has(tierParam as BadgeTier)) {
       return tierParam as BadgeTier;
     }
-    const found = cachedBadges?.badges.find((b) => b.milestone === milestone);
+    const found = !isStudyHabit
+      ? cachedBadges?.badges.find((b) => b.milestone === milestone)
+      : undefined;
     if (found) return found.tier;
-    return "bronze";
-  }, [tierParam, cachedBadges, milestone]);
+    return badgeInfo.tier;
+  }, [tierParam, isStudyHabit, cachedBadges, milestone, badgeInfo.tier]);
 
   const tierPalette = theme.badgeTiers[tier];
+  const tierColors = TIER_COLORS[tier];
 
   // Milestones to mark seen when this modal is dismissed
   const toMarkSeen = useMemo(() => {
@@ -138,10 +146,11 @@ export default function MilestoneScreen() {
 
   const markedRef = useRef(false);
   const persistSeen = useCallback(async () => {
-    if (isPreview || !user?.id || markedRef.current) return;
+    // Keep Study celebrations separate from Gym's seenBadges:<userId> list
+    if (isPreview || isStudyHabit || !user?.id || markedRef.current) return;
     markedRef.current = true;
     await markBadgesSeen(user.id, toMarkSeen);
-  }, [isPreview, user?.id, toMarkSeen]);
+  }, [isPreview, isStudyHabit, user?.id, toMarkSeen]);
 
   // Entrance animations
   const glowOpacity = useSharedValue(0);
@@ -242,15 +251,21 @@ export default function MilestoneScreen() {
 
       <View style={styles.content}>
         <Animated.View style={[styles.badgeWrap, badgeAnimStyle]}>
-          <Badge milestone={milestone} tier={tier} earned size={156} />
+          <BadgeMedal
+            habit={badgeHabit}
+            milestone={milestone}
+            state="earned"
+            size="lg"
+            showLabel={false}
+          />
         </Animated.View>
 
         <Animated.View style={[styles.textWrap, textStyle]}>
           <AppText variant="heading" style={styles.title}>
-            {milestone}-day streak
+            {badgeInfo.name}
           </AppText>
-          <AppText variant="bodyMedium" color={tierPalette.color} style={styles.subtitle}>
-            {tierPalette.label} badge earned
+          <AppText variant="bodyMedium" color={tierColors.color} style={styles.subtitle}>
+            {milestone}-day streak
           </AppText>
         </Animated.View>
 

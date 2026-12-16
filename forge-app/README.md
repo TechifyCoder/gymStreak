@@ -43,3 +43,71 @@ b) Check in today: Stats updates without restarting the app.
 c) New or empty account: shows the Building your stats card.
 d) Airplane mode: Stats still opens from cache.
 e) Weekly summary: temporarily set the test time 2 minutes ahead in `__DEV__` (or tap "Send test weekly summary in 5 seconds" on Profile) and confirm the text; turn the toggle off and confirm nothing arrives.
+
+## How to test
+
+a) Check in: the card shows a countdown, Complete is disabled.
+b) Wait 20 minutes (or temporarily set `MIN_STAY_MINUTES=1` on a test server): Complete works and the streak goes up only now.
+c) Kill the app during the countdown and reopen: the countdown continues from the server time.
+d) Turn on a mock location app: Start is rejected with the Mock location message.
+e) Walk out of the radius, then try Complete: `NOT_IN_RADIUS` message.
+f) Airplane mode: a friendly retry card, no crash.
+
+## How to test the widget
+
+a) Build a new APK: `eas build --profile preview --platform android`, install it.
+b) Long-press the home screen, Widgets, Forge: add both sizes (`ForgeSmall` and `ForgeWide`).
+c) Check in: the widget updates within a few seconds or at the next refresh.
+d) Change the phone date to tomorrow (or wait for midnight): the widget shows the "Open Forge" stale state. Set the date back.
+e) Force close the app: the widget still shows the last snapshot.
+f) Rest day: the gray dot and "Rest day".
+
+## How to test Study recording
+
+a) Airplane mode, start a 3-minute session: frames count grows about every 30 seconds.
+b) Kill the app mid-session, reopen: the unfinished card appears and Finish works.
+c) Press Home mid-session, return: paused state shown, resume works, the gap is not counted.
+d) Run 30 minutes with the screen on: the screen stays black and the phone does not sleep.
+e) Check storage use after 1 hour (about 120 frames, a few MB).
+
+## How to test Study sync
+
+a) Record a 3-minute session in airplane mode, then turn internet on: it syncs once, today's progress and the streak update.
+b) Kill the app mid-sync and reopen: no duplicate session on the server.
+c) Two sessions that add up to 30 minutes in one day: the day counts only when the total reaches 30.
+d) Play the time-lapse at 1x, 2x, 4x, pause and scrub.
+e) Delete frames: numbers stay, player shows the deleted message.
+f) Change the phone clock by 10 minutes during a session: the Clock changed chip appears after syncing.
+
+## How to test A1
+
+a) Badges screen shows 13 different badges with different names and colors for Gym and for Study.
+b) Home shows the latest badge.
+c) A brand new account shows "First badge: Iron Rookie".
+d) Earning a badge shows the modal once with the right name.
+
+## How to test A2
+
+a) Check in: the thumbnail shows; kill and reopen the app: it is still there; tap to enlarge.
+b) Check in the next day: the thumbnail is replaced.
+c) Failed check-in (turn on a mock location app): the old photo stays.
+d) Stats and weekly text read like the plain-language examples.
+e) Share card: opens, shares to WhatsApp, has no personal data.
+
+## How to test B2
+
+a) Change the goal to 3 h: the card shows "starts tomorrow" and today's goal stays.
+b) Start a 2-minute planned session (use the `2 min (dev)` chip in `__DEV__`): at 2:00 the phone vibrates, text changes to "Planned time done", recording keeps going, End works later.
+c) Do two sessions in a day: progress adds both, the streak changes only when the goal is reached.
+d) Offline: record a session, progress shows "will sync"; after internet returns it syncs once.
+e) Practice timer: nothing is saved or counted.
+f) Kill the app mid-session and reopen: the unfinished session card appears with the planned length kept.
+
+## How to test B3
+
+a) Switch to Study in History: green days match the days you reached your goal.
+b) Tap a day: the time and that day's goal are right, even if you changed the goal later.
+c) A day with 1 h 59 min when the goal was 2 h shows as missed or free pass, never done.
+d) Study insight sentences are short and correct against your own sessions.
+e) Offline: a month you already opened still loads.
+f) Sync a new session: the calendar and insights update without restarting.

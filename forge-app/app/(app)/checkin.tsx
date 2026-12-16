@@ -27,18 +27,20 @@ import * as FileSystem from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { X, FlipHorizontal2, CheckCircle, RotateCcw, MapPin } from "lucide-react-native";
+import { X, FlipHorizontal2, CheckCircle, RotateCcw, MapPin, Camera } from "lucide-react-native";
 
 import { theme } from "../../src/theme";
 import { AppText } from "../../src/components/AppText";
-import { api, ApiError } from "../../src/api/client";
-import { getCheckinPhoto, saveCheckinPhoto } from "../../src/lib/checkinStorage";
+import { ErrorState } from "../../src/components/ErrorState";
+import { api } from "../../src/api/client";
+import { formatMmSs, mapCheckinError, type MappedCheckinError } from "../../src/lib/checkinErrors";
+import { saveLastCheckinPhoto, todayDateIST } from "../../src/lib/lastPhoto";
+import { getVerifiedLocation } from "../../src/lib/verifiedLocation";
 import { queryKeys } from "../../src/lib/queryClient";
 import { FirstCheckinReminderCard } from "../../src/reminders/FirstCheckinReminderCard";
-import type { BadgesResponse, CheckinResult, GymSummary } from "../../src/types/api";
+import type { StartCheckinResponse } from "../../src/types/api";
 
 const { width: SCREEN_W, height: SCREEN_H } = Dimensions.get("window");
-const GPS_TIMEOUT_MS = 20_000;
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -50,30 +52,18 @@ type Phase =
   | "success"
   | "error";
 
-interface ApiCheckinError {
-  code: string;
-  message: string;
-  distanceM?: number;
-  radiusM?: number;
-  canAskAgain?: boolean;
-}
+interface ApiCheckinError extends MappedCheckinError {}
 
 const RETRY_LOCATION_CODES = new Set([
   "LOCATION_DENIED",
   "LOCATION_SERVICES_OFF",
   "LOCATION_TIMEOUT",
   "LOCATION_UNAVAILABLE",
+  "LOW_ACCURACY",
+  "STALE_LOCATION",
+  "MOCK_LOCATION",
+  "NOT_IN_RADIUS",
 ]);
-
-function withTimeout<T>(promise: Promise<T>, ms: number, timeoutCode: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(timeoutCode)), ms);
-    promise.then(
-      (value) => { clearTimeout(timer); resolve(value); },
-      (err) => { clearTimeout(timer); reject(err); },
-    );
-  });
-}
 
 // ─── Main screen ──────────────────────────────────────────────────────────────
 
@@ -83,7 +73,8 @@ export default function CheckinScreen() {
   const [phase, setPhase] = useState<Phase>("permission");
   const [facing, setFacing] = useState<CameraType>("back");
   const [photoUri, setPhotoUri] = useState<string | null>(null);
-  const [checkinDate, setCheckinDate] = useState<string | null>(null);
+  const [startInfo, setStartInfo] = useState<StartCheckinResponse | null>(null);
+  const [submitStatus, setSubmitStatus] = useState("Verifying location...");
   const [apiError, setApiError] = useState<ApiCheckinError | null>(null);
   const [isFocused, setIsFocused] = useState(true);
   const [isAppActive, setIsAppActive] = useState(AppState.currentState === "active");
@@ -115,7 +106,7 @@ export default function CheckinScreen() {
       if (phaseRef.current === "success" || phaseRef.current === "error") {
         setApiError(null);
         setPhotoUri(null);
-        setCheckinDate(null);
+        setStartInfo(null);
         setPhase("permission");
       }
 
@@ -192,7 +183,11 @@ export default function CheckinScreen() {
       }
     } catch (err) {
       console.warn("[checkin] requestCameraPermission error:", String(err));
-      setApiError({ code: "CAPTURE_ERROR", message: "Could not request camera permission. Please try again." });
+      setApiError({
+        code: "CAPTURE_ERROR",
+        message: "Could not request camera permission. Please try again.",
+        isNetwork: false,
+      });
       setPhase("error");
     }
   };
@@ -232,7 +227,11 @@ export default function CheckinScreen() {
       setPhase("preview");
     } catch (err) {
       console.warn("[checkin] capture error:", String(err));
-      setApiError({ code: "CAPTURE_ERROR", message: "Could not take photo. Please try again." });
+      setApiError({
+        code: "CAPTURE_ERROR",
+        message: "Could not take photo. Please try again.",
+        isNetwork: false,
+      });
       setPhase("error");
     }
   }, []);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -247,232 +246,57 @@ export default function CheckinScreen() {
     setPhase("camera");
   };
 
-  // ── Submit check-in ─────────────────────────────────────────────────────────
+  // ── Submit START check-in ───────────────────────────────────────────────────
+  // Calls getVerifiedLocation() and POST /api/v1/checkins (Start step).
+  // Saves nothing extra locally; the summary refetch is the single source of truth.
   const handleSubmit = async () => {
     const activePhotoUri = photoUriRef.current;
     if (!activePhotoUri) return;
     setPhase("submitting");
+    setSubmitStatus("Verifying location...");
     setApiError(null);
 
-    // 1. Check / request foreground location permission
-    let perm: Location.LocationPermissionResponse;
     try {
-      perm = await Location.getForegroundPermissionsAsync();
-      if (!perm.granted) {
-        perm = await Location.requestForegroundPermissionsAsync();
-      }
-      console.warn("[checkin] location perm:", perm.status, "granted:", perm.granted, "canAskAgain:", perm.canAskAgain);
-    } catch (err) {
-      console.warn("[checkin] location permission error:", String(err));
-      setApiError({
-        code: "LOCATION_UNAVAILABLE",
-        message: "Could not check location permission. Please try again.",
+      const fix = await getVerifiedLocation({
+        onStatus: (msg) => setSubmitStatus(msg),
       });
-      setPhase("error");
-      return;
-    }
 
-    if (!perm.granted) {
-      setApiError({
-        code: "LOCATION_DENIED",
-        canAskAgain: perm.canAskAgain,
-        message: perm.canAskAgain
-          ? "Location permission is required to check in. Tap Allow Location to continue."
-          : "Location access is blocked. Open Settings, allow Location for Forge, and return here.",
-      });
-      setPhase("error");
-      return;
-    }
-
-    // 2. Ensure device Location Services (GPS) are enabled
-    try {
-      let enabled = await Location.hasServicesEnabledAsync();
-      if (!enabled && Platform.OS === "android") {
-        try {
-          await Location.enableNetworkProviderAsync();
-        } catch (enableErr) {
-          console.warn("[checkin] enableNetworkProviderAsync dismissed/failed:", String(enableErr));
-        }
-        enabled = await Location.hasServicesEnabledAsync();
-      }
-      if (!enabled) {
-        setApiError({
-          code: "LOCATION_SERVICES_OFF",
-          message: "Location (GPS) is turned off. Turn on Location Services and tap Try Again.",
-        });
-        setPhase("error");
-        return;
-      }
-    } catch (err) {
-      console.warn("[checkin] hasServicesEnabledAsync error:", String(err));
-    }
-
-    // 3. Get GPS position (with timeout so indoors never hangs forever)
-    let locationResult: Location.LocationObject;
-    try {
-      locationResult = await withTimeout(
-        Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.High,
-        }),
-        GPS_TIMEOUT_MS,
-        "GPS_TIMEOUT",
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn("[checkin] getCurrentPositionAsync error:", msg);
-      if (msg === "GPS_TIMEOUT") {
-        setApiError({
-          code: "LOCATION_TIMEOUT",
-          message: "GPS took too long to lock. Move near a window or open area and tap Try Again.",
-        });
-      } else {
-        setApiError({
-          code: "LOCATION_UNAVAILABLE",
-          message: "Could not get your location. Make sure Location Services are on and try again.",
-        });
-      }
-      setPhase("error");
-      return;
-    }
-
-    // Guard: mocked location (Android)
-    const coords = locationResult.coords;
-    if (Platform.OS === "android" && (coords as unknown as { mocked?: boolean }).mocked === true) {
-      setApiError({
-        code: "MOCKED_LOCATION",
-        message: "Mocked/fake location detected. Disable any fake GPS apps and try again.",
-      });
-      setPhase("error");
-      return;
-    }
-
-    // POST to API
-    try {
-      const result = await api.post<{
-        checkin: CheckinResult;
-        distanceM: number;
-        currentStreak: number;
-        justReachedMilestone: number | null;
-        newBadges?: number[];
-      }>(
+      const result = await api.post<StartCheckinResponse>(
         "/api/v1/checkins",
         {
-          lat: coords.latitude,
-          lng: coords.longitude,
-          accuracyM: coords.accuracy ?? 999,
+          latitude:  fix.latitude,
+          longitude: fix.longitude,
+          accuracy:  fix.accuracy,
+          timestamp: fix.timestamp,
+          mocked:    fix.mocked,
         },
       );
 
-      const date = result.checkin.checkinDate;
-      setCheckinDate(date);
+      // Keep ONLY the latest Gym proof photo locally (never uploaded; errors ignored silently)
+      await saveLastCheckinPhoto(activePhotoUri, todayDateIST());
 
-      // Persist photo into app documents
-      const destDir = FileSystem.documentDirectory + "checkins/";
-      await FileSystem.makeDirectoryAsync(destDir, { intermediates: true });
-      const destPath = destDir + date + ".jpg";
-      await FileSystem.copyAsync({ from: activePhotoUri, to: destPath });
+      setStartInfo(result);
 
-      // Save path in AsyncStorage
-      await saveCheckinPhoto(date, destPath);
-
-      // Delete temp cache file
-      try { await FileSystem.deleteAsync(activePhotoUri, { idempotent: true }); } catch { }
-
-      // Refresh cached summary, history, badges, and stats
+      // Refetch summary so Home immediately reflects started/completed status
       void queryClient.invalidateQueries({ queryKey: queryKeys.summary });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.checkinsRoot });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.historyRoot });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.badges });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
-
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
-      // Celebrate highest newly awarded badge (never re-celebrate existing ones)
-      const cachedBadges = queryClient.getQueryData<BadgesResponse>(queryKeys.badges);
-      if (Array.isArray(result.newBadges)) {
-        if (result.newBadges.length > 0) {
-          const highest = Math.max(...result.newBadges);
-          const tier = cachedBadges?.badges.find((b) => b.milestone === highest)?.tier;
-          router.replace({
-            pathname: "/(app)/milestone",
-            params: {
-              n: String(highest),
-              ...(tier ? { tier } : {}),
-              unseen: result.newBadges.join(","),
-            },
-          });
-        } else {
-          setPhase("success");
-        }
-      } else if (result.justReachedMilestone) {
-        const tier = cachedBadges?.badges.find((b) => b.milestone === result.justReachedMilestone)?.tier;
-        router.replace({
-          pathname: "/(app)/milestone",
-          params: {
-            n: String(result.justReachedMilestone),
-            ...(tier ? { tier } : {}),
-          },
-        });
-      } else {
-        setPhase("success");
-      }
-    } catch (err) {
-      // If a retry or lost response caused 409 ALREADY_CHECKED_IN, treat it
-      // as success and refetch the summary instead of showing an error.
-      if (err instanceof ApiError && err.status === 409 && err.code === "ALREADY_CHECKED_IN") {
-        console.warn("[checkin] 409 ALREADY_CHECKED_IN — treating as success and refetching summary");
+      if (result.status === "completed") {
         void queryClient.invalidateQueries({ queryKey: queryKeys.checkinsRoot });
         void queryClient.invalidateQueries({ queryKey: queryKeys.historyRoot });
         void queryClient.invalidateQueries({ queryKey: queryKeys.badges });
         void queryClient.invalidateQueries({ queryKey: queryKeys.stats });
+      }
 
-        let freshSummary: GymSummary | null = null;
-        try {
-          freshSummary = await queryClient.fetchQuery({
-            queryKey: queryKeys.summary,
-            queryFn: () => api.get<GymSummary>("/api/v1/habits/gym/summary"),
-            staleTime: 0,
-          });
-        } catch (summaryErr) {
-          console.warn("[checkin] summary refetch after 409 failed:", String(summaryErr));
-          void queryClient.invalidateQueries({ queryKey: queryKeys.summary });
-        }
-
-        const doneToday = freshSummary?.checkedInToday
-          ? [...freshSummary.week].reverse().find((d) => d.status === "done")?.date ?? null
-          : null;
-
-        if (doneToday) {
-          setCheckinDate(doneToday);
-          try {
-            const existingPhoto = await getCheckinPhoto(doneToday);
-            if (!existingPhoto) {
-              const destDir = FileSystem.documentDirectory + "checkins/";
-              await FileSystem.makeDirectoryAsync(destDir, { intermediates: true });
-              const destPath = destDir + doneToday + ".jpg";
-              await FileSystem.copyAsync({ from: activePhotoUri, to: destPath });
-              await saveCheckinPhoto(doneToday, destPath);
-            }
-          } catch { }
-        }
-
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setPhase("success");
+    } catch (err) {
+      console.warn("[checkin] start failed:", String(err));
+      const mapped = mapCheckinError(err);
+      // On server/location rejection, remove the temp photo and keep the previous last photo intact
+      if (!mapped.isNetwork && mapped.code !== "LOCATION_DENIED") {
         try { await FileSystem.deleteAsync(activePhotoUri, { idempotent: true }); } catch { }
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        setPhase("success");
-        return;
+        setPhotoUri(null);
       }
-
-      if (err instanceof ApiError) {
-        const extra = (err as ApiError & { distanceM?: number; radiusM?: number });
-        setApiError({
-          code: err.code,
-          message: err.message,
-          distanceM: extra.distanceM,
-          radiusM: extra.radiusM,
-        });
-      } else {
-        setApiError({ code: "UNKNOWN", message: "Something went wrong. Please try again." });
-      }
+      setApiError(mapped);
       setPhase("error");
     }
   };
@@ -491,7 +315,7 @@ export default function CheckinScreen() {
         </Pressable>
         <View style={styles.permContent}>
           <View style={styles.permIcon}>
-            <AppText style={styles.permEmoji}>📸</AppText>
+            <Camera size={32} color={theme.colors.accent} strokeWidth={1.75} />
           </View>
           <AppText variant="heading" style={styles.permTitle}>Camera needed</AppText>
           <AppText variant="body" color={theme.colors.textMuted} style={styles.permBody}>
@@ -588,26 +412,37 @@ export default function CheckinScreen() {
       <View style={styles.centeredRoot}>
         <ActivityIndicator size="large" color={theme.colors.accent} />
         <AppText variant="body" color={theme.colors.textMuted} style={styles.centeredText}>
-          Verifying location…
+          {submitStatus}
         </AppText>
       </View>
     );
   }
 
-  // Success
+  // Success (Start recorded — live countdown continues on Home from server state)
   if (phase === "success") {
+    const isCompleted = startInfo?.status === "completed";
+    const mins = startInfo?.minStayMinutes ?? 20;
+    const unlockSec = startInfo?.canCompleteAt
+      ? Math.max(0, Math.ceil((Date.parse(startInfo.canCompleteAt) - Date.now()) / 1000))
+      : mins * 60;
     return (
       <View style={styles.centeredRoot}>
         <View style={styles.successRing}>
-          <CheckCircle size={48} color={theme.colors.success} strokeWidth={1.5} />
+          <CheckCircle size={48} color={isCompleted ? theme.colors.success : theme.colors.accent} strokeWidth={1.5} />
         </View>
-        <AppText variant="heading" style={styles.successTitle}>Checked in! 🔥</AppText>
+        <AppText variant="heading" style={styles.successTitle}>
+          {isCompleted ? "Checked in" : "Workout started"}
+        </AppText>
         <AppText variant="body" color={theme.colors.textMuted} style={styles.centeredText}>
-          {checkinDate ?? "Great work today."}
+          {isCompleted
+            ? "Today's check-in is already completed."
+            : unlockSec > 0
+              ? `Complete unlocks in ${formatMmSs(unlockSec)}. Return home to track the timer.`
+              : "You can complete your workout on the home screen."}
         </AppText>
         <FirstCheckinReminderCard />
         <Pressable style={styles.doneBtn} onPress={() => router.replace("/(app)/")}>
-          <AppText variant="bodySemiBold" color={theme.colors.accent}>Done</AppText>
+          <AppText variant="bodySemiBold" color={theme.colors.accent}>Back to Home</AppText>
         </Pressable>
       </View>
     );
@@ -615,7 +450,22 @@ export default function CheckinScreen() {
 
   // Error
   if (phase === "error" && apiError) {
-    const canRetryLocation = Boolean(photoUri) && RETRY_LOCATION_CODES.has(apiError.code);
+    const canRetryLocation = Boolean(photoUri) && (apiError.isNetwork || RETRY_LOCATION_CODES.has(apiError.code));
+    if (apiError.isNetwork) {
+      return (
+        <View style={styles.centeredRoot}>
+          <Pressable style={styles.closeBtn} onPress={() => router.back()}>
+            <X size={22} color={theme.colors.textMuted} strokeWidth={1.75} />
+          </Pressable>
+          <ErrorState
+            title="Couldn't connect"
+            message={apiError.message}
+            retryLabel="Retry"
+            onRetry={canRetryLocation ? () => void handleSubmit() : () => setPhase("camera")}
+          />
+        </View>
+      );
+    }
     return (
       <View style={styles.centeredRoot}>
         <Pressable style={styles.closeBtn} onPress={() => router.back()}>
@@ -645,11 +495,12 @@ function ErrorCard({
   onRetry: () => void;
   onRetake?: () => void;
 }) {
-  const icon = error.code === "TOO_FAR_FROM_GYM" ? (
-    <MapPin size={36} color={theme.colors.danger} strokeWidth={1.5} />
-  ) : (
-    <X size={36} color={theme.colors.danger} strokeWidth={1.5} />
-  );
+  const icon =
+    error.code === "NOT_IN_RADIUS" || error.code === "TOO_FAR_FROM_GYM" ? (
+      <MapPin size={36} color={theme.colors.danger} strokeWidth={1.5} />
+    ) : (
+      <X size={36} color={theme.colors.danger} strokeWidth={1.5} />
+    );
 
   const openSettings = () => {
     void Linking.openSettings().catch((err) => {
@@ -687,6 +538,7 @@ function ErrorCard({
         );
       case "REST_DAY":
       case "ALREADY_CHECKED_IN":
+      case "ALREADY_COMPLETED":
         return (
           <Pressable style={styles.errorActionBtn} onPress={() => router.replace("/(app)/")}>
             <AppText variant="bodySemiBold" color={theme.colors.accent}>Go Home</AppText>
@@ -715,16 +567,6 @@ function ErrorCard({
       <AppText variant="body" color={theme.colors.textMuted} style={styles.errorBody}>
         {error.message}
       </AppText>
-      {error.code === "TOO_FAR_FROM_GYM" && error.distanceM != null && (
-        <View style={styles.distanceRow}>
-          <AppText variant="bodySemiBold" color={theme.colors.danger}>
-            {error.distanceM} m away
-          </AppText>
-          <AppText variant="body" color={theme.colors.textMuted}>
-            {" "}/ {error.radiusM} m allowed
-          </AppText>
-        </View>
-      )}
       {action}
     </View>
   );
@@ -734,10 +576,15 @@ function errorTitle(code: string): string {
   switch (code) {
     case "GYM_LOCATION_NOT_SET": return "Gym Not Set";
     case "REST_DAY": return "Rest Day";
-    case "ALREADY_CHECKED_IN": return "Already Done";
+    case "ALREADY_CHECKED_IN":
+    case "ALREADY_COMPLETED": return "Already Done";
+    case "LOW_ACCURACY":
     case "LOW_GPS_ACCURACY": return "Weak GPS";
+    case "STALE_LOCATION": return "Stale GPS";
+    case "NOT_IN_RADIUS":
     case "TOO_FAR_FROM_GYM": return "Too Far Away";
-    case "MOCKED_LOCATION": return "Fake GPS";
+    case "MOCK_LOCATION": return "Mock Location";
+    case "NOT_STARTED": return "Not Started";
     case "LOCATION_DENIED": return "No Location";
     case "LOCATION_SERVICES_OFF": return "GPS Is Off";
     case "LOCATION_TIMEOUT": return "GPS Timed Out";

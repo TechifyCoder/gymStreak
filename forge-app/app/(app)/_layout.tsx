@@ -4,6 +4,8 @@ import { Home, Calendar, User } from "lucide-react-native";
 import { theme } from "../../src/theme";
 import { AppText } from "../../src/components/AppText";
 import { useReminderSync } from "../../src/reminders/useReminderSync";
+import { useStudySync } from "../../src/study/useStudySync";
+import { useWidgetSync } from "../../src/widget/useWidgetSync";
 
 // ─── Custom tab bar ───────────────────────────────────────────────────────────
 
@@ -73,6 +75,8 @@ function TabBar({ state, descriptors, navigation }: any) {
 
 export default function AppLayout() {
   useReminderSync();
+  useWidgetSync();
+  useStudySync();
 
   return (
     <Tabs
@@ -101,6 +105,14 @@ export default function AppLayout() {
       />
       <Tabs.Screen
         name="milestone"
+        options={{ href: null, headerShown: false, presentation: "fullScreenModal" } as any}
+      />
+      <Tabs.Screen
+        name="study-session"
+        options={{ href: null, headerShown: false, presentation: "fullScreenModal" } as any}
+      />
+      <Tabs.Screen
+        name="practice-timer"
         options={{ href: null, headerShown: false, presentation: "fullScreenModal" } as any}
       />
     </Tabs>
