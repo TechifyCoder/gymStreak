@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, integer, doublePrecision, real, boolean, date, jsonb, unique, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, integer, doublePrecision, real, boolean, date, jsonb, unique, index, primaryKey } from "drizzle-orm/pg-core";
 
 // Convenience alias: timestamptz = timestamp with time zone
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
@@ -132,6 +132,7 @@ export const studySessions = pgTable(
     verifiedSeconds: integer("verified_seconds").notNull(),
     frameCount:      integer("frame_count").notNull(),
     intervalSeconds: integer("interval_seconds").notNull(),
+    plannedSeconds:  integer("planned_seconds"),
     flags:           jsonb("flags").$type<StudySessionFlags>().notNull().default(sql`'{}'::jsonb`),
     createdAt:       timestamptz("created_at").notNull().default(sql`now()`),
   },
@@ -143,13 +144,33 @@ export const studySessions = pgTable(
 export type StudySession = typeof studySessions.$inferSelect;
 export type NewStudySession = typeof studySessions.$inferInsert;
 
+// ─── study_goal_changes ──────────────────────────────────────────────────────
+// Per-user daily Study goal history. Each change takes effect on effective_from (IST).
+
+export const studyGoalChanges = pgTable(
+  "study_goal_changes",
+  {
+    userId:        uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    effectiveFrom: date("effective_from").notNull(),
+    minutes:       integer("minutes").notNull(),
+    createdAt:     timestamptz("created_at").notNull().default(sql`now()`),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.effectiveFrom] }),
+  ],
+);
+
+export type StudyGoalChangeRow = typeof studyGoalChanges.$inferSelect;
+export type NewStudyGoalChangeRow = typeof studyGoalChanges.$inferInsert;
+
 // ─── relations (optional — used by Drizzle relational API) ───────────────────
 
 export const usersRelations = relations(users, ({ many }) => ({
-  habits:        many(habits),
-  checkins:      many(checkins),
-  badges:        many(badges),
-  studySessions: many(studySessions),
+  habits:           many(habits),
+  checkins:         many(checkins),
+  badges:           many(badges),
+  studySessions:    many(studySessions),
+  studyGoalChanges: many(studyGoalChanges),
 }));
 
 export const habitsRelations = relations(habits, ({ one, many }) => ({
@@ -170,4 +191,8 @@ export const badgesRelations = relations(badges, ({ one }) => ({
 
 export const studySessionsRelations = relations(studySessions, ({ one }) => ({
   user: one(users, { fields: [studySessions.userId], references: [users.id] }),
+}));
+
+export const studyGoalChangesRelations = relations(studyGoalChanges, ({ one }) => ({
+  user: one(users, { fields: [studyGoalChanges.userId], references: [users.id] }),
 }));

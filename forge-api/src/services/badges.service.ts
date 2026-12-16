@@ -1,9 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client";
 import { withDbRetry } from "../db/retry";
-import { badges, checkins, habits, studySessions } from "../db/schema";
+import { badges, checkins, habits, studyGoalChanges, studySessions } from "../db/schema";
 import { MILESTONES, getBadgeTier, type BadgeTier } from "../config/streak";
-import { STUDY_DAILY_GOAL_SECONDS } from "../config/study";
+import { computeStudyDoneDatesByGoal } from "../lib/studyGoal";
 import { todayInKolkata } from "../lib/date";
 import { logger } from "../lib/logger";
 import { computeStreak, type StreakResult } from "../lib/streak";
@@ -43,24 +43,27 @@ async function loadStreakForHabit(
 
   let doneDates: string[];
   if (habitSlug === "study") {
-    const sessionRows = await withDbRetry(() =>
-      db
-        .select({
-          dayIst:          studySessions.dayIst,
-          verifiedSeconds: studySessions.verifiedSeconds,
-        })
-        .from(studySessions)
-        .where(eq(studySessions.userId, userId)),
-    );
-    const totals = new Map<string, number>();
-    for (const r of sessionRows) {
-      totals.set(r.dayIst, (totals.get(r.dayIst) ?? 0) + r.verifiedSeconds);
-    }
-    doneDates = [];
-    for (const [day, sum] of totals.entries()) {
-      if (sum >= STUDY_DAILY_GOAL_SECONDS) doneDates.push(day);
-    }
-    doneDates.sort();
+    const [sessionRows, goalRows] = await Promise.all([
+      withDbRetry(() =>
+        db
+          .select({
+            dayIst:          studySessions.dayIst,
+            verifiedSeconds: studySessions.verifiedSeconds,
+          })
+          .from(studySessions)
+          .where(eq(studySessions.userId, userId)),
+      ),
+      withDbRetry(() =>
+        db
+          .select({
+            effectiveFrom: studyGoalChanges.effectiveFrom,
+            minutes:       studyGoalChanges.minutes,
+          })
+          .from(studyGoalChanges)
+          .where(eq(studyGoalChanges.userId, userId)),
+      ),
+    ]);
+    doneDates = computeStudyDoneDatesByGoal(sessionRows, goalRows);
   } else {
     const checkinRows = await withDbRetry(() =>
       db

@@ -1,30 +1,41 @@
 /**
- * Study mode service.
+ * Study mode service (with per-user daily goals, plannedSeconds, and month history).
  *
- * - Reuses computeStreak() and awardBadges() (no duplicated streak/badge/grace logic).
+ * - Reuses computeStreak(), getDayStatuses(), and awardBadges().
  * - Ensures each user has a habits row with slug 'study' (offWeekdays = []), created lazily.
- * - A Study day counts as 'done' when SUM(verified_seconds) for that day_ist >= goalSeconds.
+ * - A Study day counts as 'done' when SUM(verified_seconds) >= goalMinutesForDate(day) * 60.
  */
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "../db/client";
 import { withDbRetry } from "../db/retry";
 import {
   habits,
+  studyGoalChanges,
   studySessions,
   type Habit,
   type StudySession,
   type StudySessionFlags,
 } from "../db/schema";
-import { STUDY_DAILY_GOAL_SECONDS } from "../config/study";
-import { serverNow, todayInKolkata } from "../lib/date";
+import { GRACE_DAYS_PER_MONTH } from "../config/streak";
+import {
+  STUDY_GOAL_MAX_MINUTES,
+  STUDY_GOAL_MIN_MINUTES,
+  STUDY_GOAL_STEP_MINUTES,
+} from "../config/study";
+import { addDaysToDateStr, serverNow, todayInKolkata } from "../lib/date";
 import { logger } from "../lib/logger";
 import { computeStreak, getDayStatuses, type StreakResult } from "../lib/streak";
+import {
+  computeStudyDoneDatesByGoal,
+  getGoalMinutesForDate,
+  type StudyGoalChange,
+} from "../lib/studyGoal";
 import { validateStudySession } from "../lib/studyValidation";
 import { AppError } from "../middleware/errorHandler";
 import { awardBadges } from "./badges.service";
 
-// ─── Request schema ───────────────────────────────────────────────────────────
+// ─── Request schemas ──────────────────────────────────────────────────────────
 
 export const createStudySessionSchema = z.object({
   id:                z.string().uuid("id must be a valid UUID"),
@@ -34,6 +45,7 @@ export const createStudySessionSchema = z.object({
   frameCount:        z.number(),
   intervalSeconds:   z.number(),
   clockDriftSeconds: z.number(),
+  plannedSeconds:    z.unknown().optional(),
 });
 
 export type CreateStudySessionBody = z.infer<typeof createStudySessionSchema>;
@@ -41,6 +53,12 @@ export type CreateStudySessionBody = z.infer<typeof createStudySessionSchema>;
 // ─── Response types ───────────────────────────────────────────────────────────
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+const MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export interface PendingStudyGoal {
+  minutes:       number;
+  effectiveFrom: string;
+}
 
 export interface WeekStatusItem {
   date:         string;
@@ -51,7 +69,12 @@ export interface WeekStatusItem {
 export interface StudySummary {
   todayVerifiedSeconds:    number;
   goalSeconds:             number;
+  todayGoalSeconds:        number;
+  goalMinutes:             number;
+  pendingGoal:             PendingStudyGoal | null;
   goalMet:                 boolean;
+  sessionsToday:           number;
+  remainingSeconds:        number;
   currentStreak:           number;
   bestStreak:              number;
   graceUsedThisMonth:      number;
@@ -64,31 +87,56 @@ export interface StudySummary {
 }
 
 export interface StudySessionDTO {
-  id:              string;
-  day_ist:         string;
-  started_at:      string;
-  ended_at:        string;
+  id:               string;
+  day_ist:          string;
+  started_at:       string;
+  ended_at:         string;
   verified_seconds: number;
-  frame_count:     number;
+  frame_count:      number;
   interval_seconds: number;
-  flags:           StudySessionFlags;
+  planned_seconds:  number | null;
+  flags:            StudySessionFlags;
+}
+
+export interface StudyHistoryDay {
+  date:            string;
+  status:          "done" | "grace" | "missed" | "none";
+  verifiedSeconds: number;
+  goalSeconds:     number;
+}
+
+export interface StudyHistoryResponse {
+  month:        string;
+  firstMonth:   string;
+  currentMonth: string;
+  todayPending: boolean;
+  days:         StudyHistoryDay[];
+  stats: {
+    done:                  number;
+    grace:                 number;
+    missed:                number;
+    totalSeconds:          number;
+    longestSessionSeconds: number;
+    bestRunInMonth:        number;
+  };
 }
 
 // ─── Pure helpers ─────────────────────────────────────────────────────────────
 
 export function computeStudyDoneDates(
   rows: Array<{ dayIst: string; verifiedSeconds: number }>,
-  goalSeconds: number = STUDY_DAILY_GOAL_SECONDS,
+  changesOrGoalSeconds?: StudyGoalChange[] | number,
 ): string[] {
-  const totals = new Map<string, number>();
-  for (const r of rows) {
-    totals.set(r.dayIst, (totals.get(r.dayIst) ?? 0) + r.verifiedSeconds);
+  if (Array.isArray(changesOrGoalSeconds)) {
+    return computeStudyDoneDatesByGoal(rows, changesOrGoalSeconds);
   }
-  const done: string[] = [];
-  for (const [day, sum] of totals.entries()) {
-    if (sum >= goalSeconds) done.push(day);
-  }
-  return done.sort();
+  const fixedGoalMinutes =
+    typeof changesOrGoalSeconds === "number" ? changesOrGoalSeconds / 60 : undefined;
+  const fallbackChanges: StudyGoalChange[] =
+    fixedGoalMinutes !== undefined
+      ? [{ effectiveFrom: "1970-01-01", minutes: fixedGoalMinutes }]
+      : [];
+  return computeStudyDoneDatesByGoal(rows, fallbackChanges);
 }
 
 function parseUTC(dateStr: string): Date {
@@ -101,6 +149,17 @@ function fmtUTC(d: Date): string {
   const m = String(d.getUTCMonth() + 1).padStart(2, "0");
   const day = String(d.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function monthBounds(month: string): { start: string; end: string } {
+  const [yStr, mStr] = month.split("-");
+  const year = Number(yStr);
+  const mon = Number(mStr);
+  const lastDay = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  return {
+    start: `${month}-01`,
+    end:   `${month}-${String(lastDay).padStart(2, "0")}`,
+  };
 }
 
 function buildWeekStatus(
@@ -120,13 +179,12 @@ function buildWeekStatus(
   const endStr = fmtUTC(sunday);
   const offSet = new Set(offWeekdays);
 
-  // Single source of truth: calendar day statuses from getDayStatuses()
   const dayStatuses = getDayStatuses(
     doneDates,
     offWeekdays,
     startStr,
     endStr,
-    undefined,
+    GRACE_DAYS_PER_MONTH,
     today,
   );
   const statusMap = new Map(dayStatuses.map((e) => [e.date, e.status]));
@@ -167,11 +225,24 @@ function toSessionDTO(row: StudySession): StudySessionDTO {
     verified_seconds: row.verifiedSeconds,
     frame_count:      row.frameCount,
     interval_seconds: row.intervalSeconds,
+    planned_seconds:  row.plannedSeconds ?? null,
     flags:            row.flags ?? {},
   };
 }
 
-// ─── Habit provisioning ───────────────────────────────────────────────────────
+function pickPendingGoal(changes: StudyGoalChange[], today: string): PendingStudyGoal | null {
+  let pending: StudyGoalChange | null = null;
+  for (const c of changes) {
+    if (c.effectiveFrom > today) {
+      if (!pending || c.effectiveFrom > pending.effectiveFrom) {
+        pending = c;
+      }
+    }
+  }
+  return pending ? { minutes: pending.minutes, effectiveFrom: pending.effectiveFrom } : null;
+}
+
+// ─── DB loaders ───────────────────────────────────────────────────────────────
 
 export async function ensureStudyHabit(userId: string): Promise<Habit> {
   const existing = await withDbRetry(() =>
@@ -210,6 +281,77 @@ export async function ensureStudyHabit(userId: string): Promise<Habit> {
   return refetched[0];
 }
 
+async function loadGoalChanges(userId: string): Promise<StudyGoalChange[]> {
+  const rows = await withDbRetry(() =>
+    db
+      .select({
+        effectiveFrom: studyGoalChanges.effectiveFrom,
+        minutes:       studyGoalChanges.minutes,
+      })
+      .from(studyGoalChanges)
+      .where(eq(studyGoalChanges.userId, userId))
+      .orderBy(asc(studyGoalChanges.effectiveFrom)),
+  );
+  return rows;
+}
+
+// ─── Goal endpoint ────────────────────────────────────────────────────────────
+
+export async function setStudyGoal(
+  userId: string,
+  rawMinutes: unknown,
+): Promise<
+  | { statusCode: 200; body: { currentGoalMinutes: number; pendingGoal: PendingStudyGoal | null } }
+  | { statusCode: 400; body: { error: { code: "INVALID_GOAL"; message: string } } }
+> {
+  if (
+    typeof rawMinutes !== "number" ||
+    !Number.isInteger(rawMinutes) ||
+    rawMinutes < STUDY_GOAL_MIN_MINUTES ||
+    rawMinutes > STUDY_GOAL_MAX_MINUTES ||
+    rawMinutes % STUDY_GOAL_STEP_MINUTES !== 0
+  ) {
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code: "INVALID_GOAL",
+          message: `Goal must be an integer between ${STUDY_GOAL_MIN_MINUTES} and ${STUDY_GOAL_MAX_MINUTES} minutes in steps of ${STUDY_GOAL_STEP_MINUTES}.`,
+        },
+      },
+    };
+  }
+
+  await ensureStudyHabit(userId);
+  const today = todayInKolkata();
+  const tomorrow = addDaysToDateStr(today, 1);
+
+  await db
+    .insert(studyGoalChanges)
+    .values({
+      userId,
+      effectiveFrom: tomorrow,
+      minutes:       rawMinutes,
+    })
+    .onConflictDoUpdate({
+      target: [studyGoalChanges.userId, studyGoalChanges.effectiveFrom],
+      set:    { minutes: rawMinutes },
+    })
+    .returning();
+
+  const changes = await loadGoalChanges(userId);
+  const currentGoalMinutes = getGoalMinutesForDate(changes, today);
+  const pendingGoal = pickPendingGoal(changes, today);
+
+  return {
+    statusCode: 200,
+    body: {
+      currentGoalMinutes,
+      pendingGoal,
+    },
+  };
+}
+
 // ─── Summary builder ──────────────────────────────────────────────────────────
 
 async function computeSummaryAndStreak(
@@ -217,32 +359,47 @@ async function computeSummaryAndStreak(
   studyHabit: Habit,
   today: string,
 ): Promise<{ summary: StudySummary; streak: StreakResult }> {
-  const rows = await withDbRetry(() =>
-    db
-      .select({
-        dayIst:          studySessions.dayIst,
-        verifiedSeconds: studySessions.verifiedSeconds,
-      })
-      .from(studySessions)
-      .where(eq(studySessions.userId, userId)),
-  );
+  const [rows, goalChanges] = await Promise.all([
+    withDbRetry(() =>
+      db
+        .select({
+          dayIst:          studySessions.dayIst,
+          verifiedSeconds: studySessions.verifiedSeconds,
+        })
+        .from(studySessions)
+        .where(eq(studySessions.userId, userId)),
+    ),
+    loadGoalChanges(userId),
+  ]);
 
   let todayVerifiedSeconds = 0;
+  let sessionsToday = 0;
   for (const r of rows) {
     if (r.dayIst === today) {
       todayVerifiedSeconds += r.verifiedSeconds;
+      sessionsToday += 1;
     }
   }
 
+  const goalMinutes = getGoalMinutesForDate(goalChanges, today);
+  const todayGoalSeconds = goalMinutes * 60;
+  const remainingSeconds = Math.max(0, todayGoalSeconds - todayVerifiedSeconds);
+  const pendingGoal = pickPendingGoal(goalChanges, today);
+
   const offWeekdays = (studyHabit.offWeekdays as number[]) ?? [];
-  const doneDates = computeStudyDoneDates(rows, STUDY_DAILY_GOAL_SECONDS);
+  const doneDates = computeStudyDoneDatesByGoal(rows, goalChanges);
   const streak = computeStreak(doneDates, today, offWeekdays);
   const weekStatus = buildWeekStatus(today, doneDates, offWeekdays);
 
   const summary: StudySummary = {
     todayVerifiedSeconds,
-    goalSeconds:             STUDY_DAILY_GOAL_SECONDS,
-    goalMet:                 todayVerifiedSeconds >= STUDY_DAILY_GOAL_SECONDS,
+    goalSeconds:             todayGoalSeconds,
+    todayGoalSeconds,
+    goalMinutes,
+    pendingGoal,
+    goalMet:                 todayVerifiedSeconds >= todayGoalSeconds,
+    sessionsToday,
+    remainingSeconds,
     currentStreak:           streak.currentStreak,
     bestStreak:              streak.bestStreak,
     graceUsedThisMonth:      streak.graceUsedThisMonth,
@@ -263,6 +420,127 @@ export async function getStudySummary(userId: string): Promise<StudySummary> {
   return summary;
 }
 
+// ─── Month history endpoint ───────────────────────────────────────────────────
+
+export async function getStudyHistory(
+  userId: string,
+  month: string,
+): Promise<
+  | { statusCode: 200; cacheControl: string; body: StudyHistoryResponse }
+  | { statusCode: 400; body: { error: "INVALID_MONTH" } | { error: "MONTH_OUT_OF_RANGE"; firstMonth: string; currentMonth: string } }
+> {
+  if (!MONTH_REGEX.test(month)) {
+    return { statusCode: 400, body: { error: "INVALID_MONTH" } };
+  }
+
+  await ensureStudyHabit(userId);
+  const today = todayInKolkata();
+  const currentMonth = today.slice(0, 7);
+
+  const [rows, goalChanges] = await Promise.all([
+    withDbRetry(() =>
+      db
+        .select({
+          dayIst:          studySessions.dayIst,
+          verifiedSeconds: studySessions.verifiedSeconds,
+        })
+        .from(studySessions)
+        .where(eq(studySessions.userId, userId))
+        .orderBy(asc(studySessions.dayIst)),
+    ),
+    loadGoalChanges(userId),
+  ]);
+
+  const firstMonth = rows.length > 0 ? rows[0]!.dayIst.slice(0, 7) : currentMonth;
+  if (month < firstMonth || month > currentMonth) {
+    return {
+      statusCode: 400,
+      body: { error: "MONTH_OUT_OF_RANGE", firstMonth, currentMonth },
+    };
+  }
+
+  const { start: monthStart, end: monthEnd } = monthBounds(month);
+  const dailyTotals = new Map<string, number>();
+  let totalSeconds = 0;
+  let longestSessionSeconds = 0;
+
+  for (const r of rows) {
+    dailyTotals.set(r.dayIst, (dailyTotals.get(r.dayIst) ?? 0) + r.verifiedSeconds);
+    if (r.dayIst >= monthStart && r.dayIst <= monthEnd) {
+      totalSeconds += r.verifiedSeconds;
+      if (r.verifiedSeconds > longestSessionSeconds) {
+        longestSessionSeconds = r.verifiedSeconds;
+      }
+    }
+  }
+
+  const doneDates = computeStudyDoneDatesByGoal(rows, goalChanges);
+  const doneSet = new Set(doneDates);
+
+  // Study has no rest days (offWeekdays = [])
+  const rawStatuses = getDayStatuses(
+    doneDates,
+    [],
+    monthStart,
+    monthEnd,
+    GRACE_DAYS_PER_MONTH,
+    today,
+  );
+
+  let done = 0;
+  let grace = 0;
+  let missed = 0;
+  let bestRunInMonth = 0;
+  let running = 0;
+
+  const days: StudyHistoryDay[] = rawStatuses.map((entry) => {
+    const status: StudyHistoryDay["status"] =
+      entry.status === "rest" ? "none" : entry.status;
+    if (status === "done") {
+      done += 1;
+      running += 1;
+      if (running > bestRunInMonth) bestRunInMonth = running;
+    } else if (status === "grace") {
+      grace += 1;
+      running += 1;
+      if (running > bestRunInMonth) bestRunInMonth = running;
+    } else {
+      if (status === "missed") missed += 1;
+      running = 0;
+    }
+
+    return {
+      date:            entry.date,
+      status,
+      verifiedSeconds: dailyTotals.get(entry.date) ?? 0,
+      goalSeconds:     getGoalMinutesForDate(goalChanges, entry.date) * 60,
+    };
+  });
+
+  const todayPending = month === currentMonth && !doneSet.has(today);
+  const cacheControl = month < currentMonth ? "private, max-age=60" : "no-store";
+
+  return {
+    statusCode: 200,
+    cacheControl,
+    body: {
+      month,
+      firstMonth,
+      currentMonth,
+      todayPending,
+      days,
+      stats: {
+        done,
+        grace,
+        missed,
+        totalSeconds,
+        longestSessionSeconds,
+        bestRunInMonth,
+      },
+    },
+  };
+}
+
 // ─── Create session (idempotent by client UUID) ───────────────────────────────
 
 export async function createStudySession(
@@ -277,7 +555,6 @@ export async function createStudySession(
   const studyHabit = await ensureStudyHabit(userId);
   const today = todayInKolkata();
 
-  // Idempotency check: if session id already exists for this user, return stored row with 200
   const existingRows = await withDbRetry(() =>
     db
       .select()
@@ -305,6 +582,7 @@ export async function createStudySession(
       frameCount:        body.frameCount,
       intervalSeconds:   body.intervalSeconds,
       clockDriftSeconds: body.clockDriftSeconds,
+      plannedSeconds:    body.plannedSeconds,
     },
     nowMs,
   );
@@ -335,6 +613,7 @@ export async function createStudySession(
         verifiedSeconds: v.verifiedSeconds,
         frameCount:      v.frameCount,
         intervalSeconds: v.intervalSeconds,
+        plannedSeconds:  v.plannedSeconds,
         flags:           v.flags,
       })
       .returning();
