@@ -16,16 +16,22 @@ import { db } from "../db/client";
 import { withDbRetry } from "../db/retry";
 import { checkins, habits, type Checkin, type CheckinStatus } from "../db/schema";
 import {
+  MAX_ACCURACY_METERS,
+  MAX_CLOCK_DRIFT_SECONDS,
   MIDNIGHT_COMPLETE_CUTOFF_HOUR_IST,
   MIN_STAY_MINUTES,
+  OFFLINE_FUTURE_SKEW_SECONDS,
+  OFFLINE_SYNC_MAX_HOURS,
 } from "../config/checkin";
 import {
   addDaysToDateStr,
+  dateStringInKolkata,
   hourInKolkata,
   serverNow,
   todayInKolkata,
   weekdayOf,
 } from "../lib/date";
+import { haversineMetres } from "../lib/haversine";
 import {
   validateLocation,
   type LocationErrorCode,
@@ -503,6 +509,464 @@ export async function completeCheckin(
         valid:       updated.valid,
       },
       distanceM:            loc.distanceMeters,
+      currentStreak:        streak.currentStreak,
+      justReachedMilestone: streak.justReachedMilestone,
+      newBadges,
+    },
+  };
+}
+
+// ─── OFFLINE check-in (POST /api/v1/habits/gym/checkin/offline) ───────────────
+
+const offlinePointSchema = z.object({
+  latitude:    z.number().finite().min(-90).max(90),
+  longitude:   z.number().finite().min(-180).max(180),
+  accuracy:    z.number().finite().min(0).nullish(),
+  timestampMs: z.number().finite(),
+  mocked:      z.boolean().optional(),
+});
+
+export const offlineCheckinSchema = z.object({
+  id:                z.string().uuid(),
+  start:             offlinePointSchema,
+  complete:          offlinePointSchema,
+  clockDriftSeconds: z.number().finite(),
+});
+
+export interface OfflineErrorBody {
+  error: {
+    code:
+      | "BAD_PAYLOAD"
+      | "MOCK_LOCATION"
+      | "LOW_ACCURACY"
+      | "NOT_IN_RADIUS"
+      | "BAD_TIMES"
+      | "TOO_EARLY"
+      | "SYNC_TOO_LATE"
+      | "ALREADY_COMPLETED"
+      | "REST_DAY"
+      | "GYM_LOCATION_NOT_SET";
+    message:           string;
+    distanceMeters?:   number;
+    radiusM?:          number;
+    remainingSeconds?: number;
+  };
+}
+
+async function findExistingOfflineRow(userId: string, offlineId: string): Promise<Checkin | null> {
+  const byPk = await withDbRetry(() =>
+    db
+      .select()
+      .from(checkins)
+      .where(and(eq(checkins.userId, userId), eq(checkins.id, offlineId))),
+  );
+  if (byPk[0]) return byPk[0];
+
+  const byFlag = await withDbRetry(() =>
+    db
+      .select()
+      .from(checkins)
+      .where(and(eq(checkins.userId, userId), sql`${checkins.flags}->>'offlineId' = ${offlineId}`)),
+  );
+  return byFlag[0] ?? null;
+}
+
+export async function offlineCheckin(
+  userId: string,
+  rawBody: unknown,
+  userCreatedAt?: Date,
+): Promise<ServiceResult<CompleteCheckinSuccessBody | OfflineErrorBody>> {
+  // a) BAD_PAYLOAD: missing or non-numeric fields
+  const parsed = offlineCheckinSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code:    "BAD_PAYLOAD",
+          message: parsed.error.errors[0]?.message ?? "Invalid offline check-in payload.",
+        },
+      },
+    };
+  }
+
+  const { id, start, complete, clockDriftSeconds } = parsed.data;
+  const habit = await loadGymHabit(userId);
+
+  if (habit.locationLat === null || habit.locationLng === null) {
+    return {
+      statusCode: 409,
+      body: {
+        error: {
+          code:    "GYM_LOCATION_NOT_SET",
+          message: "Your gym location is not set. Stand inside your gym and save your location first.",
+        },
+      },
+    };
+  }
+
+  // Idempotent: if this offline id already exists for the user, return 200 with stored result
+  const alreadySaved = await findExistingOfflineRow(userId, id);
+  if (alreadySaved) {
+    const allRows = await withDbRetry(() =>
+      db
+        .select({ checkinDate: checkins.checkinDate })
+        .from(checkins)
+        .where(
+          and(
+            eq(checkins.userId, userId),
+            eq(checkins.habitId, habit.id),
+            eq(checkins.valid, true),
+            eq(checkins.status, "completed"),
+          ),
+        ),
+    );
+    const streak = computeStreak(
+      allRows.map((r) => r.checkinDate),
+      alreadySaved.checkinDate,
+      habit.offWeekdays as number[],
+    );
+    return {
+      statusCode: 200,
+      body: {
+        checkin: {
+          id:          alreadySaved.id,
+          checkinDate: alreadySaved.checkinDate,
+          distanceM:   alreadySaved.distanceM,
+          accuracyM:   alreadySaved.accuracyM,
+          valid:       alreadySaved.valid,
+        },
+        distanceM:            alreadySaved.distanceM ?? 0,
+        currentStreak:        streak.currentStreak,
+        justReachedMilestone: streak.justReachedMilestone,
+        newBadges:            [],
+      },
+    };
+  }
+
+  // b) MOCK_LOCATION
+  if (start.mocked === true || complete.mocked === true) {
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code:    "MOCK_LOCATION",
+          message: "Mocked location detected. Disable fake GPS apps and try again.",
+        },
+      },
+    };
+  }
+
+  // c) LOW_ACCURACY
+  if (
+    start.accuracy == null ||
+    start.accuracy > MAX_ACCURACY_METERS ||
+    complete.accuracy == null ||
+    complete.accuracy > MAX_ACCURACY_METERS
+  ) {
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code:    "LOW_ACCURACY",
+          message: "GPS accuracy is too low. Move to an open area, wait a few seconds, and try again.",
+        },
+      },
+    };
+  }
+
+  // d) NOT_IN_RADIUS (same haversine formula & gym location as live check-in)
+  const rawStartDist = haversineMetres(start.latitude, start.longitude, habit.locationLat, habit.locationLng);
+  const startDistanceM = Math.round(rawStartDist);
+  if (rawStartDist > habit.radiusM) {
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code:           "NOT_IN_RADIUS",
+          message:        `Start point is ${startDistanceM}m from the gym (allowed: ${habit.radiusM}m).`,
+          distanceMeters: startDistanceM,
+          radiusM:        habit.radiusM,
+        },
+      },
+    };
+  }
+
+  const rawEndDist = haversineMetres(complete.latitude, complete.longitude, habit.locationLat, habit.locationLng);
+  const endDistanceM = Math.round(rawEndDist);
+  if (rawEndDist > habit.radiusM) {
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code:           "NOT_IN_RADIUS",
+          message:        `Complete point is ${endDistanceM}m from the gym (allowed: ${habit.radiusM}m).`,
+          distanceMeters: endDistanceM,
+          radiusM:        habit.radiusM,
+        },
+      },
+    };
+  }
+
+  // e) BAD_TIMES: complete <= start, either > 60s in future, or start before user's first allowed date
+  const nowMs = serverNow().getTime();
+  const futureLimitMs = nowMs + OFFLINE_FUTURE_SKEW_SECONDS * 1000;
+  const startDate = new Date(start.timestampMs);
+  const completeDate = new Date(complete.timestampMs);
+  const startDateIST = dateStringInKolkata(startDate);
+  const firstAllowedIST = userCreatedAt ? dateStringInKolkata(userCreatedAt) : null;
+
+  if (
+    complete.timestampMs <= start.timestampMs ||
+    start.timestampMs > futureLimitMs ||
+    complete.timestampMs > futureLimitMs ||
+    (firstAllowedIST !== null && startDateIST < firstAllowedIST)
+  ) {
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code:    "BAD_TIMES",
+          message: "Offline check-in timestamps are invalid.",
+        },
+      },
+    };
+  }
+
+  // f) TOO_EARLY: GPS duration < MIN_STAY_MINUTES
+  const minStayMs = MIN_STAY_MINUTES * 60_000;
+  const stayedMs = complete.timestampMs - start.timestampMs;
+  if (stayedMs < minStayMs) {
+    const remainingSeconds = Math.max(1, Math.ceil((minStayMs - stayedMs) / 1000));
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code:             "TOO_EARLY",
+          message:          `Stay at the gym for at least ${MIN_STAY_MINUTES} minutes before completing check-in.`,
+          remainingSeconds,
+        },
+      },
+    };
+  }
+
+  // g) SYNC_TOO_LATE: server now - complete.timestampMs > OFFLINE_SYNC_MAX_HOURS
+  if (nowMs - complete.timestampMs > OFFLINE_SYNC_MAX_HOURS * 3_600_000) {
+    return {
+      statusCode: 400,
+      body: {
+        error: {
+          code:    "SYNC_TOO_LATE",
+          message: `Offline check-ins must be synced within ${OFFLINE_SYNC_MAX_HOURS} hours.`,
+        },
+      },
+    };
+  }
+
+  // h) Rest-day and one-per-day rules (workout belongs to IST date of start.timestampMs)
+  const existingForDate = await findRowForDate(userId, habit.id, startDateIST);
+  if (existingForDate && existingForDate.status === "completed") {
+    return {
+      statusCode: 409,
+      body: {
+        error: {
+          code:    "ALREADY_COMPLETED",
+          message: "Check-in for that date is already completed.",
+        },
+      },
+    };
+  }
+
+  if (!existingForDate && isRestDay(startDateIST, habit.offWeekdays as number[])) {
+    return {
+      statusCode: 409,
+      body: {
+        error: {
+          code:    "REST_DAY",
+          message: "That date is a rest day. No check-in needed — enjoy the break!",
+        },
+      },
+    };
+  }
+
+  const hasClockDrift = Math.abs(clockDriftSeconds) > MAX_CLOCK_DRIFT_SECONDS;
+  let stored: Checkin;
+
+  if (existingForDate && existingForDate.status === "started") {
+    // Convert live 'started' row to 'completed' using offline data
+    const convertedRows = await db
+      .update(checkins)
+      .set({
+        status:         "completed",
+        startedAt:      startDate,
+        completedAt:    completeDate,
+        checkedAt:      completeDate,
+        lat:            complete.latitude,
+        lng:            complete.longitude,
+        startDistanceM,
+        endDistanceM,
+        startAccuracyM: start.accuracy,
+        endAccuracyM:   complete.accuracy,
+        distanceM:      endDistanceM,
+        accuracyM:      complete.accuracy,
+        flags: {
+          ...(existingForDate.flags ?? {}),
+          offline:   true,
+          offlineId: id,
+          ...(hasClockDrift ? { clockDrift: true } : {}),
+        },
+      })
+      .where(and(eq(checkins.id, existingForDate.id), eq(checkins.status, "started")))
+      .returning();
+
+    const converted = convertedRows[0];
+    if (!converted) {
+      return {
+        statusCode: 409,
+        body: {
+          error: {
+            code:    "ALREADY_COMPLETED",
+            message: "Check-in for that date is already completed.",
+          },
+        },
+      };
+    }
+    stored = converted;
+  } else {
+    try {
+      const inserted = await db
+        .insert(checkins)
+        .values({
+          id,
+          userId,
+          habitId:        habit.id,
+          checkinDate:    startDateIST,
+          checkedAt:      completeDate,
+          lat:            complete.latitude,
+          lng:            complete.longitude,
+          accuracyM:      complete.accuracy,
+          distanceM:      endDistanceM,
+          valid:          true,
+          status:         "completed",
+          startedAt:      startDate,
+          completedAt:    completeDate,
+          startDistanceM,
+          endDistanceM,
+          startAccuracyM: start.accuracy,
+          endAccuracyM:   complete.accuracy,
+          flags: {
+            offline: true,
+            ...(hasClockDrift ? { clockDrift: true } : {}),
+          },
+        })
+        .returning();
+
+      const row = inserted[0];
+      if (!row) {
+        throw new AppError(500, "DB_ERROR", "Failed to save offline check-in");
+      }
+      stored = row;
+    } catch (dbErr) {
+      const pgErr = dbErr as Error & { code?: string };
+      if (pgErr.code === "23505") {
+        const dupOffline = await findExistingOfflineRow(userId, id);
+        if (dupOffline) {
+          const allRows = await withDbRetry(() =>
+            db
+              .select({ checkinDate: checkins.checkinDate })
+              .from(checkins)
+              .where(
+                and(
+                  eq(checkins.userId, userId),
+                  eq(checkins.habitId, habit.id),
+                  eq(checkins.valid, true),
+                  eq(checkins.status, "completed"),
+                ),
+              ),
+          );
+          const s = computeStreak(
+            allRows.map((r) => r.checkinDate),
+            dupOffline.checkinDate,
+            habit.offWeekdays as number[],
+          );
+          return {
+            statusCode: 200,
+            body: {
+              checkin: {
+                id:          dupOffline.id,
+                checkinDate: dupOffline.checkinDate,
+                distanceM:   dupOffline.distanceM,
+                accuracyM:   dupOffline.accuracyM,
+                valid:       dupOffline.valid,
+              },
+              distanceM:            dupOffline.distanceM ?? 0,
+              currentStreak:        s.currentStreak,
+              justReachedMilestone: s.justReachedMilestone,
+              newBadges:            [],
+            },
+          };
+        }
+        return {
+          statusCode: 409,
+          body: {
+            error: {
+              code:    "ALREADY_COMPLETED",
+              message: "Check-in for that date is already completed.",
+            },
+          },
+        };
+      }
+      logger.error({ err: String(dbErr) }, "Unexpected DB error saving offline check-in");
+      throw dbErr;
+    }
+  }
+
+  const allRows = await withDbRetry(() =>
+    db
+      .select({ checkinDate: checkins.checkinDate })
+      .from(checkins)
+      .where(
+        and(
+          eq(checkins.userId, userId),
+          eq(checkins.habitId, habit.id),
+          eq(checkins.valid, true),
+          eq(checkins.status, "completed"),
+        ),
+      ),
+  );
+  const streak = computeStreak(
+    allRows.map((r) => r.checkinDate),
+    stored.checkinDate,
+    habit.offWeekdays as number[],
+  );
+
+  let newBadges: number[] = [];
+  try {
+    newBadges = await awardBadges(userId, habit.id, streak);
+  } catch (badgeErr) {
+    logger.error(
+      {
+        type:    "BADGE_AWARD_ERROR",
+        userId,
+        habitId: habit.id,
+        err:     badgeErr instanceof Error ? badgeErr.message : String(badgeErr),
+        stack:   badgeErr instanceof Error ? badgeErr.stack : undefined,
+      },
+      "Failed to award badges after offline check-in (continuing)",
+    );
+  }
+
+  return {
+    statusCode: 201,
+    body: {
+      checkin: {
+        id:          stored.id,
+        checkinDate: stored.checkinDate,
+        distanceM:   stored.distanceM,
+        accuracyM:   stored.accuracyM,
+        valid:       stored.valid,
+      },
+      distanceM:            endDistanceM,
       currentStreak:        streak.currentStreak,
       justReachedMilestone: streak.justReachedMilestone,
       newBadges,

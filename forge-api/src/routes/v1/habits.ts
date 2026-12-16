@@ -5,7 +5,7 @@ import { eq, and, asc, lte } from "drizzle-orm";
 import { db } from "../../db/client";
 import { withDbRetry } from "../../db/retry";
 import { habits, checkins } from "../../db/schema";
-import { MIN_STAY_MINUTES } from "../../config/checkin";
+import { MIN_STAY_MINUTES, OFFLINE_SYNC_MAX_HOURS } from "../../config/checkin";
 import { GRACE_DAYS_PER_MONTH } from "../../config/streak";
 import { requireAuth } from "../../middleware/auth";
 import { AppError } from "../../middleware/errorHandler";
@@ -16,6 +16,7 @@ import {
   completeCheckin,
   findActiveCheckinRow,
   locationPayloadSchema,
+  offlineCheckin,
 } from "../../services/checkin.service";
 import { computeStats } from "../../stats/computeStats";
 
@@ -221,6 +222,7 @@ router.get(
         startedAt:               startedAtDate ? startedAtDate.toISOString() : null,
         canCompleteAt:           canCompleteAtDate ? canCompleteAtDate.toISOString() : null,
         minStayMinutes:          MIN_STAY_MINUTES,
+        offlineSyncMaxHours:     OFFLINE_SYNC_MAX_HOURS,
         hasLocation:             habit.locationLat !== null && habit.locationLng !== null,
         week,
       });
@@ -247,6 +249,21 @@ router.post(
       }
 
       const result = await completeCheckin(user.id, parsed.data);
+      res.status(result.statusCode).json(result.body);
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+// ─── POST /api/v1/habits/gym/checkin/offline ─────────────────────────────────
+
+router.post(
+  "/gym/checkin/offline",
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.user!;
+      const result = await offlineCheckin(user.id, req.body, user.createdAt);
       res.status(result.statusCode).json(result.body);
     } catch (err) {
       next(err);
@@ -459,6 +476,8 @@ router.get(
           .select({
             checkinDate: checkins.checkinDate,
             checkedAt:   checkins.checkedAt,
+            completedAt: checkins.completedAt,
+            createdAt:   checkins.createdAt,
           })
           .from(checkins)
           .where(
@@ -474,10 +493,14 @@ router.get(
 
       const today = todayInKolkata();
       const stats = computeStats({
-        checkins: rows.map((r) => ({
-          date:        r.checkinDate,
-          checkedInAt: r.checkedAt instanceof Date ? r.checkedAt.toISOString() : String(r.checkedAt),
-        })),
+        checkins: rows.map((r) => {
+          const ts = r.completedAt ?? r.createdAt ?? r.checkedAt;
+          return {
+            date:        r.checkinDate,
+            checkedInAt: r.checkedAt instanceof Date ? r.checkedAt.toISOString() : String(r.checkedAt),
+            completedAt: ts instanceof Date ? ts.toISOString() : String(ts),
+          };
+        }),
         offWeekdays:    habit.offWeekdays as number[],
         todayIST:       today,
         graceAllowance: GRACE_DAYS_PER_MONTH,

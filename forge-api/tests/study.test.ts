@@ -759,6 +759,7 @@ describe("Study mode endpoints & Gym parity", () => {
       startedAt: "2026-12-15T06:00:00.000Z",
       canCompleteAt: "2026-12-15T06:20:00.000Z",
       minStayMinutes: 20,
+      offlineSyncMaxHours: 24,
       hasLocation: true,
       week: [
         { date: "2026-12-14", weekdayLabel: "Mon", status: "done" },

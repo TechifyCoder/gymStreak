@@ -27,3 +27,12 @@ export const MAX_FUTURE_SKEW_SECONDS = 10;
  * Completing a started workout from yesterday is allowed until 03:00 IST.
  */
 export const MIDNIGHT_COMPLETE_CUTOFF_HOUR_IST = 3;
+
+/** Maximum allowed delay (hours) between offline workout completion and sync. */
+export const OFFLINE_SYNC_MAX_HOURS = 24;
+
+/** Clock drift threshold (seconds) above which flags.clockDrift is recorded. */
+export const MAX_CLOCK_DRIFT_SECONDS = 120;
+
+/** Maximum allowed future skew (seconds) for offline GPS timestamps against server clock. */
+export const OFFLINE_FUTURE_SKEW_SECONDS = 60;

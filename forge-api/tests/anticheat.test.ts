@@ -21,7 +21,7 @@ interface MockCheckinRow {
   endDistanceM:   number | null;
   startAccuracyM: number | null;
   endAccuracyM:   number | null;
-  flags:          Record<string, number>;
+  flags:          Record<string, number | boolean | string>;
   createdAt:      Date;
 }
 
@@ -96,6 +96,10 @@ vi.mock("../src/db/client", async () => {
       const val = String(params[Number(m[1]) - 1]);
       rows = rows.filter((r) => r.checkinDate >= val);
     }
+    for (const m of sql.matchAll(/"flags"->>'offlineId'\s*=\s*\$(\d+)/g)) {
+      const val = params[Number(m[1]) - 1];
+      rows = rows.filter((r) => r.flags["offlineId"] === val);
+    }
     return rows;
   }
 
@@ -165,7 +169,7 @@ vi.mock("../src/db/client", async () => {
               return { returning: vi.fn(async () => { throw dupErr; }) };
             }
             const created: MockCheckinRow = {
-              id:             state.allocId(),
+              id:             v.id ?? state.allocId(),
               userId:         v.userId,
               habitId:        v.habitId,
               checkinDate:    v.checkinDate,
@@ -236,14 +240,19 @@ vi.mock("../src/db/client", async () => {
 
               for (const [k, v] of Object.entries(patch)) {
                 if (k === "flags") {
-                  const q = dialect.sqlToQuery(v as never);
-                  const flagKey = q.params.find(
-                    (p) => p === "rejectedMock" || p === "rejectedLowAccuracy",
-                  ) as string | undefined;
-                  if (flagKey) {
-                    nextFlags[flagKey] = (nextFlags[flagKey] ?? 0) + 1;
+                  if (v && typeof v === "object" && "queryChunks" in v) {
+                    const q = dialect.sqlToQuery(v as never);
+                    const flagKey = q.params.find(
+                      (p) => p === "rejectedMock" || p === "rejectedLowAccuracy",
+                    ) as string | undefined;
+                    if (flagKey) {
+                      const prev = typeof nextFlags[flagKey] === "number" ? (nextFlags[flagKey] as number) : 0;
+                      nextFlags[flagKey] = prev + 1;
+                    }
+                    nextPatch.flags = nextFlags;
+                  } else if (v && typeof v === "object") {
+                    nextPatch.flags = { ...(v as Record<string, number | boolean | string>) };
                   }
-                  nextPatch.flags = nextFlags;
                 } else {
                   (nextPatch as Record<string, unknown>)[k] = v;
                 }
@@ -639,5 +648,309 @@ describe("Anti-cheat two-step check-in flow", () => {
       rejectedMock: 1,
       rejectedLowAccuracy: 1,
     });
+  });
+});
+
+// ─── Forge C3a: offline gym check-in tests ───────────────────────────────────
+
+describe("Offline gym check-in (POST /api/v1/habits/gym/checkin/offline)", () => {
+  const UUID_OFF_1 = "bbbbbbb1-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+  const UUID_OFF_2 = "bbbbbbb2-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+  const UUID_OFF_3 = "bbbbbbb3-bbbb-4bbb-8bbb-bbbbbbbbbbb3";
+  const UUID_OFF_4 = "bbbbbbb4-bbbb-4bbb-8bbb-bbbbbbbbbbb4";
+
+  // 2026-12-15 Tue 18:00 IST
+  const NOW = Date.parse("2026-12-15T12:30:00.000Z");
+
+  function validBody(overrides?: Record<string, unknown>) {
+    return {
+      id: UUID_OFF_1,
+      start: {
+        latitude:    GYM.lat,
+        longitude:   GYM.lng,
+        accuracy:    12,
+        timestampMs: NOW - 30 * 60_000,
+        mocked:      false,
+      },
+      complete: {
+        latitude:    GYM.lat,
+        longitude:   GYM.lng,
+        accuracy:    10,
+        timestampMs: NOW - 5 * 60_000,
+        mocked:      false,
+      },
+      clockDriftSeconds: 0,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    state.setCheckinRows([]);
+    state.setBadgeRows([]);
+    state.resetIds();
+    setServerClockForTesting(() => new Date(NOW));
+  });
+
+  afterEach(() => {
+    setServerClockForTesting(null);
+  });
+
+  it("valid offline check-in succeeds, exposes offlineSyncMaxHours on summary, and second POST is idempotent", async () => {
+    const sum = await request(app)
+      .get("/api/v1/habits/gym/summary")
+      .set("Authorization", authHeader());
+    expect(sum.status).toBe(200);
+    expect(sum.body.offlineSyncMaxHours).toBe(24);
+
+    const first = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(validBody());
+    expect(first.status).toBe(201);
+    expect(first.body.checkin.id).toBe(UUID_OFF_1);
+    expect(first.body.checkin.checkinDate).toBe("2026-12-15");
+    expect(first.body.currentStreak).toBe(1);
+    expect(first.body.newBadges).toEqual([]);
+    expect(state.getCheckinRows()[0]?.flags).toEqual({ offline: true });
+
+    const second = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(validBody());
+    expect(second.status).toBe(200);
+    expect(second.body.checkin.id).toBe(UUID_OFF_1);
+    expect(second.body.newBadges).toEqual([]);
+    expect(state.getCheckinRows()).toHaveLength(1);
+  });
+
+  it("rejects BAD_PAYLOAD, MOCK_LOCATION, LOW_ACCURACY (150), and NOT_IN_RADIUS at start or complete", async () => {
+    const bad = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send({ id: UUID_OFF_1, start: { latitude: "nope" } });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error.code).toBe("BAD_PAYLOAD");
+
+    const mocked = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(validBody({ complete: { ...validBody().complete, mocked: true } }));
+    expect(mocked.status).toBe(400);
+    expect(mocked.body.error.code).toBe("MOCK_LOCATION");
+
+    const lowAcc = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(validBody({ start: { ...validBody().start, accuracy: 150 } }));
+    expect(lowAcc.status).toBe(400);
+    expect(lowAcc.body.error.code).toBe("LOW_ACCURACY");
+
+    const farStart = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(validBody({ start: { ...validBody().start, latitude: GYM.lat + 0.005 } }));
+    expect(farStart.status).toBe(400);
+    expect(farStart.body.error.code).toBe("NOT_IN_RADIUS");
+
+    const farComplete = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(validBody({ complete: { ...validBody().complete, longitude: GYM.lng + 0.005 } }));
+    expect(farComplete.status).toBe(400);
+    expect(farComplete.body.error.code).toBe("NOT_IN_RADIUS");
+    expect(state.getBadgeRows()).toHaveLength(0);
+  });
+
+  it("checks BAD_TIMES (end before start, future timestamp, before createdAt), TOO_EARLY (19 vs 20 min), and SYNC_TOO_LATE (25 vs 23 h)", async () => {
+    const endBeforeStart = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          start:    { ...validBody().start, timestampMs: NOW - 10 * 60_000 },
+          complete: { ...validBody().complete, timestampMs: NOW - 20 * 60_000 },
+        }),
+      );
+    expect(endBeforeStart.status).toBe(400);
+    expect(endBeforeStart.body.error.code).toBe("BAD_TIMES");
+
+    const futureTs = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          complete: { ...validBody().complete, timestampMs: NOW + 90_000 },
+        }),
+      );
+    expect(futureTs.status).toBe(400);
+    expect(futureTs.body.error.code).toBe("BAD_TIMES");
+
+    const beforeAccount = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          start:    { ...validBody().start, timestampMs: Date.parse("2025-12-31T10:00:00.000Z") },
+          complete: { ...validBody().complete, timestampMs: Date.parse("2025-12-31T10:30:00.000Z") },
+        }),
+      );
+    expect(beforeAccount.status).toBe(400);
+    expect(beforeAccount.body.error.code).toBe("BAD_TIMES");
+
+    const tooEarly19 = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          start:    { ...validBody().start, timestampMs: NOW - 24 * 60_000 },
+          complete: { ...validBody().complete, timestampMs: NOW - 5 * 60_000 },
+        }),
+      );
+    expect(tooEarly19.status).toBe(400);
+    expect(tooEarly19.body.error.code).toBe("TOO_EARLY");
+    expect(tooEarly19.body.error.remainingSeconds).toBe(60);
+
+    const exact20 = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          id:       UUID_OFF_2,
+          start:    { ...validBody().start, timestampMs: NOW - 25 * 60_000 },
+          complete: { ...validBody().complete, timestampMs: NOW - 5 * 60_000 },
+        }),
+      );
+    expect(exact20.status).toBe(201);
+
+    // Clear for sync-window checks
+    state.setCheckinRows([]);
+
+    const late25h = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          id:       UUID_OFF_3,
+          start:    { ...validBody().start, timestampMs: NOW - 26 * 3_600_000 },
+          complete: { ...validBody().complete, timestampMs: NOW - 25 * 3_600_000 },
+        }),
+      );
+    expect(late25h.status).toBe(400);
+    expect(late25h.body.error.code).toBe("SYNC_TOO_LATE");
+
+    const ok23h = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          id:       UUID_OFF_4,
+          start:    { ...validBody().start, timestampMs: NOW - 24 * 3_600_000 },
+          complete: { ...validBody().complete, timestampMs: NOW - 23 * 3_600_000 },
+        }),
+      );
+    expect(ok23h.status).toBe(201);
+  });
+
+  it("midnight start rule (23:50 IST -> 00:20 IST counts for start date), ALREADY_COMPLETED, live 'started' conversion, clockDrift flag, and badge awarded only on success", async () => {
+    // Prior 2 completed days: Dec 11 (Fri), Dec 12 (Sat); Sun Dec 13 rest
+    state.setCheckinRows([completedRow("2026-12-11"), completedRow("2026-12-12")]);
+
+    // 2026-12-14 23:50 IST = 2026-12-14T18:20:00Z -> 2026-12-15 00:20 IST = 2026-12-14T18:50:00Z
+    const midnightRes = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          id: UUID_OFF_1,
+          start: {
+            latitude: GYM.lat, longitude: GYM.lng, accuracy: 10,
+            timestampMs: Date.parse("2026-12-14T18:20:00.000Z"), mocked: false,
+          },
+          complete: {
+            latitude: GYM.lat, longitude: GYM.lng, accuracy: 10,
+            timestampMs: Date.parse("2026-12-14T18:50:00.000Z"), mocked: false,
+          },
+          clockDriftSeconds: 200,
+        }),
+      );
+    expect(midnightRes.status).toBe(201);
+    expect(midnightRes.body.checkin.checkinDate).toBe("2026-12-14");
+    expect(midnightRes.body.currentStreak).toBe(3);
+    expect(midnightRes.body.newBadges).toEqual([3]);
+    expect(state.getCheckinRows().find((r) => r.checkinDate === "2026-12-14")?.flags).toEqual({
+      offline:    true,
+      clockDrift: true,
+    });
+
+    // Already completed date -> 409 ALREADY_COMPLETED
+    const dupDate = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          id: UUID_OFF_2,
+          start: {
+            latitude: GYM.lat, longitude: GYM.lng, accuracy: 10,
+            timestampMs: Date.parse("2026-12-14T18:20:00.000Z"), mocked: false,
+          },
+          complete: {
+            latitude: GYM.lat, longitude: GYM.lng, accuracy: 10,
+            timestampMs: Date.parse("2026-12-14T18:50:00.000Z"), mocked: false,
+          },
+        }),
+      );
+    expect(dupDate.status).toBe(409);
+    expect(dupDate.body.error.code).toBe("ALREADY_COMPLETED");
+
+    // Live 'started' row for Dec 15 converted to completed by offline submission
+    const liveStart = await request(app)
+      .post("/api/v1/checkins")
+      .set("Authorization", authHeader())
+      .send({ latitude: GYM.lat, longitude: GYM.lng, accuracy: 10, timestamp: NOW, mocked: false });
+    expect(liveStart.status).toBe(201);
+
+    setServerClockForTesting(() => new Date(NOW + 25 * 60_000));
+    const converted = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          id: UUID_OFF_3,
+          start: {
+            latitude: GYM.lat, longitude: GYM.lng, accuracy: 10,
+            timestampMs: NOW, mocked: false,
+          },
+          complete: {
+            latitude: GYM.lat, longitude: GYM.lng, accuracy: 10,
+            timestampMs: NOW + 25 * 60_000, mocked: false,
+          },
+          clockDriftSeconds: 0,
+        }),
+      );
+    expect(converted.status).toBe(201);
+    expect(converted.body.checkin.checkinDate).toBe("2026-12-15");
+    expect(converted.body.currentStreak).toBe(4);
+    expect(state.getCheckinRows().filter((r) => r.checkinDate === "2026-12-15")).toHaveLength(1);
+
+    // Retrying converted offline ID returns 200 idempotently via flags.offlineId
+    const retryConverted = await request(app)
+      .post("/api/v1/habits/gym/checkin/offline")
+      .set("Authorization", authHeader())
+      .send(
+        validBody({
+          id: UUID_OFF_3,
+          start: {
+            latitude: GYM.lat, longitude: GYM.lng, accuracy: 10,
+            timestampMs: NOW, mocked: false,
+          },
+          complete: {
+            latitude: GYM.lat, longitude: GYM.lng, accuracy: 10,
+            timestampMs: NOW + 25 * 60_000, mocked: false,
+          },
+          clockDriftSeconds: 0,
+        }),
+      );
+    expect(retryConverted.status).toBe(200);
+    expect(retryConverted.body.checkin.id).toBe(converted.body.checkin.id);
   });
 });

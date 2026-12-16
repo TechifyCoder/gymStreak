@@ -20,8 +20,21 @@ const MONDAY_FIRST_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const;
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface StatsCheckinInput {
-  date:        string; // "YYYY-MM-DD" in Asia/Kolkata
-  checkedInAt: string; // ISO timestamp string
+  date:         string; // "YYYY-MM-DD" in Asia/Kolkata
+  checkedInAt:  string; // ISO timestamp string
+  completedAt?: string | null; // optional ISO timestamp (falls back to checkedInAt)
+}
+
+export interface TimeBuckets {
+  morning:   number; // 05:00-10:59 IST
+  afternoon: number; // 11:00-15:59 IST
+  evening:   number; // 16:00-20:59 IST
+  night:     number; // 21:00-04:59 IST
+}
+
+export interface DayStatusPoint {
+  date:   string;
+  status: DayStatus;
 }
 
 export interface ComputeStatsInput {
@@ -42,6 +55,10 @@ export interface StatsResult {
   bestWeekday:       { weekday: number; count: number } | null;
   monthly:           Array<{ month: string; done: number; scheduled: number }>;
   hasEnoughData:     boolean;
+  weekdayCounts:     number[]; // 7 entries: 0 = Monday ... 6 = Sunday (all time)
+  timeBuckets:       TimeBuckets; // last 90 days IST
+  last30:            DayStatusPoint[]; // last 30 IST dates ending today, oldest first
+  weeks:             { thisWeek: DayStatus[]; lastWeek: DayStatus[] }; // 7 items each (Mon..Sun)
 }
 
 // ─── Pure date helpers (UTC calendar math on YYYY-MM-DD strings) ─────────────
@@ -246,8 +263,61 @@ export function computeStats(input: ComputeStatsInput): StatsResult {
       scheduled += 1;
     }
 
-    monthly.push({ month, done, scheduled });
+    // Never report done > scheduled (e.g. if user checked in on a rest day)
+    monthly.push({ month, done, scheduled: Math.max(scheduled, done) });
   }
+
+  // ── weekdayCounts (all time, Monday = 0 ... Sunday = 6) ────────────────────
+  const weekdayCounts = [0, 0, 0, 0, 0, 0, 0];
+  for (const c of input.checkins) {
+    const wd = weekdayOfStr(c.date); // 0 = Sun, 1 = Mon ... 6 = Sat
+    const idx = wd === 0 ? 6 : wd - 1;
+    weekdayCounts[idx] = (weekdayCounts[idx] ?? 0) + 1;
+  }
+
+  // ── timeBuckets (last 90 days IST, using completedAt or checkedInAt) ───────
+  const ninetyStart = addDays(todayIST, -89);
+  const timeBuckets: TimeBuckets = {
+    morning:   0,
+    afternoon: 0,
+    evening:   0,
+    night:     0,
+  };
+  for (const c of input.checkins) {
+    if (c.date < ninetyStart || c.date > todayIST) continue;
+    const ts = c.completedAt ?? c.checkedInAt;
+    const hour = Math.floor(minutesAfterMidnightIST(ts) / 60);
+    if (hour >= 5 && hour <= 10) {
+      timeBuckets.morning += 1;
+    } else if (hour >= 11 && hour <= 15) {
+      timeBuckets.afternoon += 1;
+    } else if (hour >= 16 && hour <= 20) {
+      timeBuckets.evening += 1;
+    } else {
+      timeBuckets.night += 1;
+    }
+  }
+
+  // ── last30 (30 IST dates ending todayIST, oldest first) ────────────────────
+  const last30: DayStatusPoint[] = [];
+  const last30Start = addDays(todayIST, -29);
+  for (let d = last30Start; d <= todayIST; d = addDays(d, 1)) {
+    last30.push({ date: d, status: statusMap.get(d) ?? "none" });
+  }
+
+  // ── weeks (7 statuses Mon..Sun; "none" for future days) ────────────────────
+  const buildWeekStatuses = (start: string): DayStatus[] => {
+    const out: DayStatus[] = [];
+    for (let i = 0; i < 7; i++) {
+      const d = addDays(start, i);
+      out.push(d > todayIST ? "none" : (statusMap.get(d) ?? "none"));
+    }
+    return out;
+  };
+  const weeks = {
+    thisWeek: buildWeekStatuses(thisWeekStart),
+    lastWeek: buildWeekStatuses(lastWeekStart),
+  };
 
   const hasEnoughData = firstCheckin !== null && diffDaysInclusive(firstCheckin, todayIST) >= 7;
 
@@ -262,5 +332,9 @@ export function computeStats(input: ComputeStatsInput): StatsResult {
     bestWeekday,
     monthly,
     hasEnoughData,
+    weekdayCounts,
+    timeBuckets,
+    last30,
+    weeks,
   };
 }

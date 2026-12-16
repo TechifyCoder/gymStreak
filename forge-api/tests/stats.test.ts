@@ -302,6 +302,88 @@ describe("computeStats", () => {
     });
     expect(r2.bestWeekday).toEqual({ weekday: 3, count: 2 });
   });
+
+  it("timeBuckets separates 04:59 IST (night), 05:00 IST (morning), 11:00 (afternoon), 16:00 (evening), and 21:00 (night)", () => {
+    // 2026-12-10 04:59 IST = 2026-12-09T23:29:00Z
+    // 2026-12-11 05:00 IST = 2026-12-10T23:30:00Z
+    // 2026-12-12 11:00 IST = 2026-12-12T05:30:00Z
+    // 2026-12-13 16:00 IST = 2026-12-13T10:30:00Z
+    // 2026-12-14 21:00 IST = 2026-12-14T15:30:00Z
+    // 2026-09-01 (>90 days before 2026-12-15) excluded from timeBuckets, included in weekdayCounts
+    const r = computeStats({
+      checkins: [
+        { date: "2026-12-10", checkedInAt: "2026-12-10T01:00:00.000Z", completedAt: "2026-12-09T23:29:00.000Z" }, // 04:59 IST -> night
+        { date: "2026-12-11", checkedInAt: "2026-12-11T01:00:00.000Z", completedAt: "2026-12-10T23:30:00.000Z" }, // 05:00 IST -> morning
+        { date: "2026-12-12", checkedInAt: "2026-12-12T05:30:00.000Z" }, // 11:00 IST -> afternoon
+        { date: "2026-12-13", checkedInAt: "2026-12-13T10:30:00.000Z" }, // 16:00 IST -> evening
+        { date: "2026-12-14", checkedInAt: "2026-12-14T15:30:00.000Z" }, // 21:00 IST -> night
+        { date: "2026-09-01", checkedInAt: "2026-09-01T02:00:00.000Z" }, // Tue (>90d ago)
+      ],
+      offWeekdays: [0],
+      todayIST: "2026-12-15",
+    });
+
+    expect(r.timeBuckets).toEqual({
+      morning:   1,
+      afternoon: 1,
+      evening:   1,
+      night:     2,
+    });
+    // Mon=1 (Dec 14), Tue=1 (Sep 01), Wed=0, Thu=1 (Dec 10), Fri=1 (Dec 11), Sat=1 (Dec 12), Sun=1 (Dec 13)
+    expect(r.weekdayCounts).toEqual([1, 1, 0, 1, 1, 1, 1]);
+  });
+
+  it("handles empty user returning zeros and exact array lengths", () => {
+    const r = computeStats({
+      checkins: [],
+      offWeekdays: [0],
+      todayIST: "2026-12-15",
+    });
+    expect(r.weekdayCounts).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    expect(r.timeBuckets).toEqual({ morning: 0, afternoon: 0, evening: 0, night: 0 });
+    expect(r.last30).toHaveLength(30);
+    expect(r.weeks.thisWeek).toHaveLength(7);
+    expect(r.weeks.lastWeek).toHaveLength(7);
+    expect(r.monthly).toHaveLength(6);
+    expect(r.monthly.every((m) => m.done <= m.scheduled)).toBe(true);
+  });
+
+  it("guarantees monthly done <= scheduled even with Sunday rest-day check-in and checks weeks/last30", () => {
+    // Sun Dec 13 checked in; Mon Dec 14 checked in; Tue Dec 15 today pending
+    const r = computeStats({
+      checkins: [
+        makeCheckin("2026-12-13"), // Sun rest day
+        makeCheckin("2026-12-14"), // Mon
+      ],
+      offWeekdays: [0],
+      todayIST: "2026-12-15",
+    });
+    const dec = r.monthly.find((m) => m.month === "2026-12")!;
+    expect(dec.done).toBe(2);
+    expect(dec.scheduled).toBeGreaterThanOrEqual(dec.done);
+    expect(r.last30).toHaveLength(30);
+    expect(r.last30[29]).toEqual({ date: "2026-12-15", status: "none" });
+    expect(r.last30[28]).toEqual({ date: "2026-12-14", status: "done" });
+    expect(r.last30[27]).toEqual({ date: "2026-12-13", status: "done" });
+    expect(r.weeks.thisWeek).toEqual(["done", "none", "none", "none", "none", "none", "none"]);
+    expect(r.weeks.lastWeek).toEqual(["none", "none", "none", "none", "none", "none", "done"]);
+  });
+
+  it("handles month boundary in last30 and weeks arrays always have 7 items", () => {
+    // Dec 01 2026 (Tue): last30 spans Nov 02 .. Dec 01
+    const r = computeStats({
+      checkins: [makeCheckin("2026-11-30"), makeCheckin("2026-12-01")],
+      offWeekdays: [0],
+      todayIST: "2026-12-01",
+    });
+    expect(r.last30).toHaveLength(30);
+    expect(r.last30[0]?.date).toBe("2026-11-02");
+    expect(r.last30[28]).toEqual({ date: "2026-11-30", status: "done" });
+    expect(r.last30[29]).toEqual({ date: "2026-12-01", status: "done" });
+    expect(r.weeks.thisWeek).toHaveLength(7);
+    expect(r.weeks.lastWeek).toHaveLength(7);
+    expect(r.weeks.thisWeek).toEqual(["done", "done", "none", "none", "none", "none", "none"]);
+  });
 });
 
 describe("GET /api/v1/habits/gym/stats & history agreement", () => {
@@ -316,7 +398,7 @@ describe("GET /api/v1/habits/gym/stats & history agreement", () => {
     ].map((d) => ({ checkinDate: d, checkedAt: new Date(`${d}T12:00:00.000Z`) })));
   });
 
-  it("monthly done for current month agrees with GET /habits/gym/history stats.done", async () => {
+  it("monthly done for current month and last30 statuses agree with GET /habits/gym/history", async () => {
     const [statsRes, historyRes] = await Promise.all([
       request(app).get("/api/v1/habits/gym/stats").set("Authorization", authHeader()),
       request(app).get("/api/v1/habits/gym/history?month=2026-12").set("Authorization", authHeader()),
@@ -326,9 +408,23 @@ describe("GET /api/v1/habits/gym/stats & history agreement", () => {
     expect(statsRes.headers["cache-control"]).toBe("private, max-age=60");
     expect(typeof statsRes.body.generatedAt).toBe("string");
     expect(statsRes.body.monthly).toHaveLength(6);
+    expect(statsRes.body.weekdayCounts).toHaveLength(7);
+    expect(statsRes.body.last30).toHaveLength(30);
+    expect(statsRes.body.weeks.thisWeek).toHaveLength(7);
+    expect(statsRes.body.weeks.lastWeek).toHaveLength(7);
 
     const decStats = statsRes.body.monthly.find((m: { month: string }) => m.month === "2026-12");
     expect(historyRes.status).toBe(200);
     expect(decStats.done).toBe(historyRes.body.stats.done);
+
+    // Every overlapping December date in last30 must match GET /habits/gym/history verbatim
+    const histMap = new Map<string, string>(
+      historyRes.body.days.map((d: { date: string; status: string }) => [d.date, d.status]),
+    );
+    for (const point of statsRes.body.last30 as Array<{ date: string; status: string }>) {
+      if (point.date.startsWith("2026-12-")) {
+        expect(point.status).toBe(histMap.get(point.date));
+      }
+    }
   });
 });
